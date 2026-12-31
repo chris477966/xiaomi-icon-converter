@@ -179,14 +179,8 @@ class IconPackParser(private val context: Context) {
     private data class ZipResourceDiscovery(val names: Set<NamedResourceCandidate>)
 
     private fun readXmlSource(apk: File, name: String, errors: MutableList<String>): XmlSource? {
-        val paths = listOf(name, "assets/$name", "res/raw/$name", "res/xml/$name")
         return try {
-            ZipFile(apk).use { zip ->
-                val entry = zip.entries().asSequence().firstOrNull { candidate ->
-                    paths.any { it.equals(candidate.name, ignoreCase = true) }
-                } ?: return@use null
-                XmlSource(entry.name, zip.getInputStream(entry).use { it.readBytes() })
-            }
+            readTextXml(apk, name)?.let { XmlSource(it.first, it.second) }
         } catch (error: Exception) {
             recordDiagnostic(errors, "$name ZIP read: ${error.message ?: error.javaClass.simpleName}")
             null
@@ -279,4 +273,18 @@ class IconPackParser(private val context: Context) {
         val RESOURCE_TAGS = setOf("item", "icon", "drawable", "resource", "iconitem", "entry")
         val RESOURCE_ATTRIBUTES = setOf("name", "drawable", "icon", "resource", "resourcename", "image", "src", "file")
     }
+}
+
+
+/** ZIP order is not a priority order. Android compiled XML cannot be passed to a DOM parser. */
+internal fun readTextXml(apk: File, name: String): Pair<String, ByteArray>? = ZipFile(apk).use { zip ->
+    val paths = listOf("assets/$name", name, "res/raw/$name", "res/xml/$name")
+    val candidates = zip.entries().asSequence().filter { e -> paths.any { it.equals(e.name, true) } }
+        .sortedBy { e -> paths.indexOfFirst { it.equals(e.name, true) } }
+    for (entry in candidates) {
+        val bytes = zip.getInputStream(entry).use { it.readBytes() }
+        if (bytes.isEmpty() || (bytes.size >= 4 && bytes[0] == 3.toByte() && bytes[1] == 0.toByte())) continue
+        return@use entry.name to bytes
+    }
+    null
 }

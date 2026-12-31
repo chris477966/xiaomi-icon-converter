@@ -170,6 +170,23 @@ class HyperOsThemeReplacementPlannerTest {
         val plan=HyperOsThemeReplacementPlanner.plan(b,listOf(RenderedThemeActivityIcon("pkg","pkg.A",setOf("pkg.Shared"),null,png(7)),RenderedThemeActivityIcon("pkg","pkg.Shared",emptySet(),null,current)))
         assertTrue(plan.entryConflicts.isEmpty());assertTrue(plan.replacements.first{it.entryName.endsWith("pkg.Shared.png")}.png.contentEquals(current))
     }
+    @Test fun sharedClassAcrossPackagesFallsBackToDistinctPackageIcons() {
+        val file = File(Files.createTempDirectory("shared").toFile(), "icons")
+        val ambiguous = "res/drawable-xxhdpi/shared.Main.png"
+        zip(file, mapOf(ambiguous to png(9)))
+        val icons = listOf(RenderedThemeActivityIcon("one.app", "shared.Main", png = png(1)),
+            RenderedThemeActivityIcon("two.app", "shared.Main", png = png(2)))
+        for (order in listOf(icons, icons.reversed())) {
+            val plan = HyperOsThemeReplacementPlanner.plan(file, order)
+            assertTrue(plan.entryConflicts.isEmpty())
+            assertEquals(2, plan.replacements.size)
+            assertTrue(plan.components.all { it.finalReplacementEntries == listOf(it.packageEntry) })
+            for (icon in icons) {
+                assertTrue(plan.replacements.single { it.entryName.endsWith("/${icon.packageName}.png") }.png.contentEquals(icon.png))
+            }
+        }
+    }
+
     private fun assertEntry(zip: ZipFile, name: String, expected: ByteArray) = assertTrue(zip.getInputStream(zip.getEntry(name)).readBytes().contentEquals(expected))
     private fun zip(file: File, contents: Map<String, ByteArray>) = ZipOutputStream(file.outputStream()).use { out -> contents.forEach { (name, bytes) -> out.putNextEntry(ZipEntry(name)); out.write(bytes); out.closeEntry() } }
     private fun png(marker:Int)=ByteArray(48).also { b -> byteArrayOf(-119,80,78,71,13,10,26,10).copyInto(b);b[12]=73;b[13]=72;b[14]=68;b[15]=82;b[17]=0;b[18]=0;b[19]=-6;b[21]=0;b[22]=0;b[23]=-6;b[24]=8;b[25]=6;b[47]=marker.toByte() }

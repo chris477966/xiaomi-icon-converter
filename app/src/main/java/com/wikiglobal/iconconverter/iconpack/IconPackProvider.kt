@@ -54,7 +54,7 @@ class IconPackProvider(private val context: Context) {
                 if (!file.isFile) continue
                 val parsed = parser.parseApk(file)
                 val signature = sha256(file)
-                val pack = if (signature == item.optString("signature") && item.has("entries")) {
+                val pack = if (signature == item.optString("signature") && item.optInt("indexVersion") == 2 && item.has("entries")) {
                     val entries = readEntries(item.getJSONArray("entries"), parsed.id)
                     parsed.copy(entries = entries, diagnostics = parsed.diagnostics.copy(entryCount = entries.size, resolvedResourceCount = entries.size))
                 } else {
@@ -94,6 +94,7 @@ class IconPackProvider(private val context: Context) {
             put("id", pack.id); put("packageName", pack.packageName); put("displayName", pack.displayName)
             put("versionName", pack.versionName); put("versionCode", pack.versionCode ?: JSONObject.NULL)
             put("path", file.absolutePath); put("signature", sha256(file))
+            put("indexVersion", 2)
             put("entryCount", pack.entries.size)
             put("entries", JSONArray(pack.entries.map { entry -> JSONObject().apply {
                 put("iconPackId", entry.iconPackId); put("resourceName", entry.resourceName)

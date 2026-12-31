@@ -212,7 +212,7 @@ class ActiveThemeModeStore(context: Context) {
     }
 }
 
-private val queueLock = Any()
+internal val queueLock = Any()
 
 class PendingPackageStore(context: Context) : PendingPackageEvents {
     private val prefs = context.getSharedPreferences("auto-adapt-pending", Context.MODE_PRIVATE)

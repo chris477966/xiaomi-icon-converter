@@ -5,33 +5,13 @@ import android.content.Context
 import android.content.Intent
 
 class PackageChangeReceiver : BroadcastReceiver() {
-    private companion object {
-        val executor = java.util.concurrent.Executors.newSingleThreadExecutor()
-    }
-
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.data?.scheme != "package") return
-        val settings = AutoAdaptSettingsStore(context)
-        val generation = settings.generation()
-        if (!settings.enabled()) return
+        val pkg = intent.data?.schemeSpecificPart ?: return
+        if (intent.action != Intent.ACTION_PACKAGE_ADDED && intent.action != Intent.ACTION_PACKAGE_REPLACED) return
         val token = goAsync()
-        executor.execute {
-            try {
-                PackageEventHandler(
-                        context.packageName,
-                        settings,
-                        PendingPackageStore(context),
-                        WorkManagerAutoAdaptScheduler(context),
-                    )
-                    .handle(
-                        intent.action,
-                        intent.data?.schemeSpecificPart,
-                        intent.getBooleanExtra(Intent.EXTRA_REPLACING, false),
-                        generation,
-                    )
-            } finally {
-                token.finish()
-            }
-        }
+        PackageMonitor.event(context.applicationContext, pkg,
+            intent.action == Intent.ACTION_PACKAGE_REPLACED || intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)
+        ) { token.finish() }
     }
 }

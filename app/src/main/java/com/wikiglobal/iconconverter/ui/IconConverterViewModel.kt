@@ -225,7 +225,8 @@ class IconConverterViewModel(application: Application) : AndroidViewModel(applic
             val available = rootExecutor.isRootAvailable()
             if (!available) Triple(false, ThemeOwnershipState.Unmanaged, null) else {
                 val profileFile = java.io.File(getApplication<Application>().filesDir, "staging/profile-icons.zip").also { it.parentFile?.mkdirs() }
-                val profile = rootExecutor.copySystemFileTo(SuThemeRootExecutor.ACTIVE_ICONS, profileFile).takeIf { it.success }?.let { HyperOsThemeProfileDetector.detect(profileFile) }
+                val profileSource = if (rootExecutor.overlayAbsent()) SuThemeRootExecutor.DEFAULT_ICONS else SuThemeRootExecutor.ACTIVE_ICONS
+                val profile = rootExecutor.copySystemFileTo(profileSource, profileFile).takeIf { it.success }?.let { HyperOsThemeProfileDetector.detect(profileFile) }
                 Triple(true, backupManager.ownershipState(), profile)
             }
         }
@@ -794,7 +795,9 @@ class IconConverterViewModel(application: Application) : AndroidViewModel(applic
             .onFailure { error -> _uiState.value = _uiState.value.copy(message = error.message ?: "导出失败") }
     }
 
-    fun setAutoAdaptEnabled(enabled: Boolean) { autoAdaptSettingsStore.setEnabled(enabled); if (!enabled) AutoAdaptDisableController(PendingPackageStore(getApplication()),WorkManagerAutoAdaptScheduler(getApplication())).disable(); _uiState.value = _uiState.value.copy(autoAdaptEnabled = enabled) }
+    fun setAutoAdaptEnabled(enabled: Boolean) { autoAdaptSettingsStore.setEnabled(enabled)
+        com.wikiglobal.iconconverter.autoadapt.PackageMonitor.settingsChanged(getApplication(), enabled)
+        if (!enabled) AutoAdaptDisableController(PendingPackageStore(getApplication()),WorkManagerAutoAdaptScheduler(getApplication())).disable(); _uiState.value = _uiState.value.copy(autoAdaptEnabled = enabled) }
     fun refreshAutoAdaptSummary() { _uiState.value = _uiState.value.copy(autoAdaptSummary = autoAdaptDryRunStore.summary()) }
     fun exportAutoAdaptReport(uri: Uri) = viewModelScope.launch {
         val report = autoAdaptDryRunStore.report() ?: return@launch
