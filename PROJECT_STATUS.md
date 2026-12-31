@@ -1,7 +1,7 @@
 # Phase 3 工程状态
 
-- 正式发布仍为 v1.0（1.0.0 / 21），开发候选 1.0.1 / 22，applicationId 为 com.wikiglobal.iconconverter。
-- main 在审计时为 e1990d5，代码 0.4.0 / 16。feature/v0.3.0-icon-pack 和 v1.0 为 e50bc1c。integration/v1.0.1-baseline 从标签创建，逐项移植后记录 main 祖先关系，待 PR 审核。未改历史分支或标签。
+- 本次发布版本为 v1.0.1（1.0.1 / 22），签名变更及迁移说明见 [CHANGELOG.md](CHANGELOG.md)，applicationId 为 com.wikiglobal.iconconverter。
+- main 在审计时为 e1990d5，代码 0.4.0 / 16。feature/v0.3.0-icon-pack 和 v1.0 为 e50bc1c。integration/v1.0.1-baseline 从标签创建，逐项移植后记录 main 祖先关系，已通过 PR #1 合并到 main。未改历史分支或标签。
 - 已完成多包目录、手动分配与试运行整合，保留 v1.0 的 Material、Lawnicons、按需预览、形状、底栏、手动应用与恢复、Root 检查及诊断。详见[审计矩阵](docs/audit.md)。
 - 本轮 JDK 17、Gradle 8.7、SDK 35 下执行 clean test assembleDebug。Debug、Release 分别通过 38 套 247 项测试，失败、错误、跳过均为 0。相比前一轮每变体新增 13 项。APK v2 签名和 Lawnicons 12,932 条映射校验通过。
 - 当前真机结果见下文。其他设备、省电策略、多用户和旧版数据迁移等仍需逐项验证，参见[真机清单](docs/device-checklist.md)。

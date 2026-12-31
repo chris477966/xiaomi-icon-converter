@@ -2,13 +2,15 @@
 
 Xiaomi Icon Converter 是一款面向 HyperOS 的图标转换与主题辅助工具，帮助用户导入 Icon Pack、检查图标映射、预览 Material You 效果，并在具备相应权限时应用到系统主题。
 
-当前发布版本为 **v1.0**（`versionName 1.0.0`，`versionCode 21`）。
+当前发布版本为 **v1.0.1**（`versionName 1.0.1`，`versionCode 22`）。
 
-开发分支 **1.0.1 RC（22）** 仅供审核。工具页的自动适配默认关闭，开启后仅生成试运行报告。参见[工程状态](PROJECT_STATUS.md)、[差异矩阵](docs/audit.md)、[验收清单](docs/device-checklist.md)、[变更记录](CHANGELOG.md)和[路线图](ROADMAP.md)。
+**升级提醒**：v1.0.1 与 v1.0 签名不同，无法覆盖安装。请先在旧版恢复原主题并备份图标包和配置，确认恢复成功后再卸载。卸载会清除本地主题备份及应用数据。
 
-[下载 v1.0 APK](https://github.com/chris477966/xiaomi-icon-converter/releases/tag/v1.0)
+工具页的自动适配默认关闭，开启后仅生成试运行报告。参见[工程状态](PROJECT_STATUS.md)、[差异矩阵](docs/audit.md)、[验收清单](docs/device-checklist.md)、[变更记录](CHANGELOG.md)和[路线图](ROADMAP.md)。
 
-### 1.0.1 RC 兼容性说明
+[下载 v1.0.1 APK](https://github.com/chris477966/xiaomi-icon-converter/releases/tag/v1.0.1)
+
+### 1.0.1 兼容性说明
 
 - 系统主题没有活动图标文件时，仅读取系统自带的默认归档作为基础。无法确认文件缺失、没有有效默认归档或主题被外部替换时会阻止直接写入。
 - 多个包共用同名入口时保留各自的包名图标，跳过有歧义的共享入口。图标包内有文本和编译版 XML 时优先读取文本资产。
@@ -59,21 +61,21 @@ Xiaomi Icon Converter 是一款面向 HyperOS 的图标转换与主题辅助工�
 3. 使用应用名称或 package name 搜索并检查图标。
 4. 对需要特殊处理的应用设置手动覆盖。
 5. 确认 Active Icon Pack 和图标样式。
-6. 确认 Root 权限。开发版支持直接从系统默认图标应用，恢复时只移除经校验的本工具覆盖文件。点击「应用并重启桌面」或「恢复主题」后，校验成功会自动重启当前用户的小米桌面。请先结束桌面编辑。其他默认桌面不会被强停。
+6. 确认 Root 权限。支持直接从系统默认图标应用，恢复时只移除经校验的本工具覆盖文件。点击「应用并重启桌面」或「恢复主题」后，校验成功会自动重启当前用户的小米桌面。请先结束桌面编辑。其他默认桌面不会被强停。
 7. 如果出现异常，先导出诊断报告，再尝试恢复主题。
 
 ## 正式发布版本信息
 
 | 项目 | 值 |
 | --- | --- |
-| `versionName` | `1.0.0` |
-| `versionCode` | `21` |
+| `versionName` | `1.0.1` |
+| `versionCode` | `22` |
 | `applicationId` | `com.wikiglobal.iconconverter` |
-| 发布 tag | `v1.0` |
+| 发布 tag | `v1.0.1` |
 
 ## 安装与使用说明
 
-从 [GitHub Releases](https://github.com/chris477966/xiaomi-icon-converter/releases/tag/v1.0) 下载 APK 并安装。导入第三方 Icon Pack 时，请使用来源可信的 APK。应用或恢复系统主题需要设备具备相应 Root 权限；未授权时仍可浏览图标与检查预览。不同 HyperOS 版本和主题环境可能存在差异，请在设备上确认兼容性检查结果后再应用。
+从 [GitHub Releases](https://github.com/chris477966/xiaomi-icon-converter/releases/tag/v1.0.1) 下载 APK 并安装。导入第三方 Icon Pack 时，请使用来源可信的 APK。应用或恢复系统主题需要设备具备相应 Root 权限；未授权时仍可浏览图标与检查预览。不同 HyperOS 版本和主题环境可能存在差异，请在设备上确认兼容性检查结果后再应用。
 
 ## 构建与验证
 
