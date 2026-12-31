@@ -186,6 +186,12 @@ class IconConverterViewModel(application: Application) : AndroidViewModel(applic
     private val autoAdaptDryRunStore = AutoAdaptDryRunStore(application)
     private val _uiState = MutableStateFlow(ConverterUiState())
     val uiState: StateFlow<ConverterUiState> = _uiState.asStateFlow()
+    private val stopObservingAudit = autoAdaptDryRunStore.observeSummary(::refreshAutoAdaptSummary)
+
+    override fun onCleared() {
+        stopObservingAudit()
+        super.onCleared()
+    }
 
     init {
         reloadApps()
@@ -519,6 +525,7 @@ class IconConverterViewModel(application: Application) : AndroidViewModel(applic
         val apps = withContext(Dispatchers.IO) { appsRepository.launcherApps() }
         val packs = withContext(Dispatchers.IO) { assignmentStore.loadAll(); iconPackProvider.loadPersisted() }
         val activeId = iconPackProvider.activeId()?.takeIf { id -> packs.any { it.id == id } } ?: packs.firstOrNull()?.id
+        if (activeId != null && activeId != iconPackProvider.activeId()) iconPackProvider.setActiveId(activeId)
         val state = _uiState.value.copy(iconPackStyle = iconPackStyleStore.get(), iconPacks = packs, activeIconPackId = activeId)
         recomputeMatches(state, apps, packs, activeId)
     }
@@ -543,7 +550,10 @@ class IconConverterViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
+    private var matchRevision = 0L
+
     private fun recomputeMatches(base: ConverterUiState, apps: List<com.wikiglobal.iconconverter.model.InstalledApp>, packs: List<IconPack>, activeId: String?) {
+        val revision = ++matchRevision
         viewModelScope.launch {
             val active = packs.firstOrNull { it.id == activeId }
             val enriched = active?.let { IconPackIndex.enrich(it, apps) }
@@ -567,7 +577,10 @@ class IconConverterViewModel(application: Application) : AndroidViewModel(applic
             val pickerApp = base.iconPickerApp
             val pickerId = base.pickerIconPackId?.takeIf { id -> normalizedPacks.any { it.id == id } } ?: enriched?.id
             val pickerPack = normalizedPacks.firstOrNull { it.id == pickerId }
+            if (revision != matchRevision) return@launch
             _uiState.value = base.copy(
+                autoAdaptEnabled = autoAdaptSettingsStore.enabled(),
+                autoAdaptSummary = autoAdaptDryRunStore.summary(),
                 loading = false, iconPack = enriched, iconPacks = normalizedPacks, activeIconPackId = enriched?.id,
                 pickerIconPackId = pickerId,
                 matches = matches, iconPreviews = previews,
@@ -636,6 +649,7 @@ class IconConverterViewModel(application: Application) : AndroidViewModel(applic
         if (result.isFailure) {
             _uiState.value = _uiState.value.copy(themeOperationRunning = false, message = result.exceptionOrNull()?.message ?: "重新建立主题基础失败")
         } else {
+            activeThemeModeStore.set(ActiveThemeMode.NONE)
             _uiState.value = _uiState.value.copy(themeOperationRunning = false, themeOwnership = ThemeOwnershipState.ManagedOriginal, themeBaseSha = result.getOrNull()?.original?.sha256)
             if (_uiState.value.themeMode == ThemeMode.MATERIAL_YOU) applyMonetToSystem() else applyIconPackToSystem()
         }
@@ -643,6 +657,7 @@ class IconConverterViewModel(application: Application) : AndroidViewModel(applic
     fun dismissRebaseConfirmation() { _uiState.value = _uiState.value.copy(rebaseConfirmationRequired = false) }
     fun applyIconPackToSystem() = viewModelScope.launch {
         val state = _uiState.value; val pack = state.iconPack ?: return@launch
+        val sources = activeThemeModeStore.capture(pack.id, state.matches, iconPackProvider)
         _uiState.value = state.copy(themeOperationRunning = true, message = null)
         runCatching { withContext(Dispatchers.IO) {
             check(rootExecutor.isRootAvailable()) { "Root 不可用，未修改系统主题" }
@@ -663,7 +678,7 @@ class IconConverterViewModel(application: Application) : AndroidViewModel(applic
             check(ThemeApplicationPlanVerifier.verify(patched, plan)) { "PATCH_PLAN_BYTES_VERIFICATION_FAILED" }
             val installed = backupManager.install(patched, pack.packageName, "ICON_PACK", null).getOrThrow()
             AppliedThemeResult(plan, installed.lastInstalledSha256.orEmpty(), if (ThemeApplyCompletion.softRefresh(rootExecutor)) LauncherRefreshStatus.SUCCESS else LauncherRefreshStatus.FAILED)
-        } }.onSuccess { applied -> activeThemeModeStore.set(ActiveThemeMode.ICON_PACK); _uiState.value = _uiState.value.copy(themeOperationRunning = false, lastApplySummary = summary("ICON_PACK", applied), lastApplyRoutes = routeDiagnostics(applied), message = applyMessage(applied)) }
+        } }.onSuccess { applied -> activeThemeModeStore.saveApplied(sources); _uiState.value = _uiState.value.copy(themeOperationRunning = false, lastApplySummary = summary("ICON_PACK", applied), lastApplyRoutes = routeDiagnostics(applied), message = applyMessage(applied)) }
             .onFailure { error -> _uiState.value = _uiState.value.copy(themeOperationRunning = false, message = error.message ?: "应用失败；当前主题未被覆盖") }
     }
 

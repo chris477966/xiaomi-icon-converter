@@ -1,10 +1,6 @@
 package com.wikiglobal.iconconverter
 
-import android.content.Intent
-import android.content.IntentFilter
 import android.os.Bundle
-import androidx.core.content.ContextCompat
-import com.wikiglobal.iconconverter.autoadapt.PackageChangeReceiver
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -20,25 +16,6 @@ import com.wikiglobal.iconconverter.ui.HyperIconTheme
 
 class MainActivity : ComponentActivity() {
     private val viewModel: IconConverterViewModel by viewModels()
-    // Manifest delivery alone missed install/update events on API 34.
-    // Use the same settings gate and deduplicating queue while visible.
-    private val packageChanges = PackageChangeReceiver()
-
-    override fun onStart() {
-        super.onStart()
-        val filter = IntentFilter().apply {
-            addAction(Intent.ACTION_PACKAGE_ADDED)
-            addAction(Intent.ACTION_PACKAGE_REPLACED)
-            addDataScheme("package")
-        }
-        ContextCompat.registerReceiver(this, packageChanges, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
-    }
-
-    override fun onStop() {
-        unregisterReceiver(packageChanges)
-        super.onStop()
-    }
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState); enableEdgeToEdge()
         setContent {

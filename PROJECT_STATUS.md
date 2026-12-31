@@ -3,16 +3,18 @@
 - 正式发布仍为 v1.0（1.0.0 / 21），开发候选 1.0.1 / 22，applicationId 为 com.wikiglobal.iconconverter。
 - main 在审计时为 e1990d5，代码 0.4.0 / 16。feature/v0.3.0-icon-pack 和 v1.0 为 e50bc1c。integration/v1.0.1-baseline 从标签创建，逐项移植后记录 main 祖先关系，待 PR 审核。未改历史分支或标签。
 - 已完成多包目录、手动分配与试运行整合，保留 v1.0 的 Material、Lawnicons、按需预览、形状、底栏、手动应用与恢复、Root 检查及诊断。详见[审计矩阵](docs/audit.md)。
-- 已验证 JDK 17、Gradle 8.7、SDK 35 下 Debug 和 Release 各 35 套、217 项测试，均无失败、错误或跳过。两变体重复执行同一组。包括 AppFilter 2、索引 7、匹配 2、路由 10、预览缓存 3、Auto Adapt Core 27、Storage 12、应用完成 3、备份管理 14。内置 Lawnicons 校验通过。
+- 已验证 JDK 17、Gradle 8.7、SDK 35 下 Debug 和 Release 各 35 套、222 项测试，均无失败、错误或跳过。两变体重复执行同一组。包括 AppFilter 2、索引 7、匹配 2、路由 10、预览缓存 3、Auto Adapt Core 30、Storage 14、应用完成 3、备份管理 14。内置 Lawnicons 校验通过。
 - 未验证项见[真机清单](docs/device-checklist.md)。单测覆盖映射与索引，未验证真实第三方 APK 导入全流程。未运行真机 Root、应用、恢复、后台广播或 Launcher 操作。
-- 已知限制包括旧 main 单包数据未迁移、旧版未记录应用模式时试运行会阻止、切换活动包后分析源可能与最后一次实际应用不同。Material 只审计路由。工具页摘要在重新进入时刷新。
-- 技术债包括旧存储仍保留、重叠事件写入竞态、跨包来源损坏可能阻止整个批次，以及 API 弃用警告。首次构建出现 Kotlin GC overhead，已设 2 GiB 共享堆并限制并发。
+- 已知限制包括旧 main 单包数据未迁移、旧版未记录应用模式时试运行会阻止、已应用来源无法确认时会阻止分析。Material 只审计路由。工具页监听试运行报告变化。
+- 技术债包括旧存储仍保留、进程退出后的广播送达限制，以及 API 弃用警告。首次构建出现 Kotlin GC overhead，已设 2 GiB 共享堆并限制并发。
 - 下一阶段先验证广播送达并明确只读快照语义，见[路线图](ROADMAP.md)。未经审批不得发布。
 
 ## 本机候选记录
 
-clean test assembleDebug 在 1 分 7 秒内完成，75 个任务全部执行。verify-apk.sh 和 apksigner 均通过。APK 为 app/build/outputs/apk/debug/app-debug.apk，26,330,780 字节，SHA-256 为 2261321805adbc50056120a702485ffbf88566d6419c7e9f0eda70d257c06fe9。
+clean test assembleDebug 在 46 秒内完成，75 个任务全部执行。verify-apk.sh 和 apksigner 均通过。APK 为 app/build/outputs/apk/debug/app-debug.apk，26,330,780 字节，SHA-256 为 e646596e1953f4640c37cf346fe42102b9ec464dbbbc54bdc29e1a4c57bdcaa4。
 
 Android Debug v2 证书 SHA-256 为 e31fa4a6f441c7c8f4441b4b8bd2db1f6c42e91f5bdb404462d38bb3df2fc230，与下载的 v1.0 一致。Pixel 8 Pro API 34 临时模拟器安装 21 后使用 adb install -r 升级到 22，冷启动返回 ok，主界面与两模式底栏可见。未预置用户数据。CI 生成独立 Debug 密钥，不能用其产物替代本机升级包。
 
-API 34 模拟器前台实测通过。修正前清单接收器未产出报告。修正后从设置开启，安装及覆盖安装 Lawnicons 2.18.0，分别记录 NEW_INSTALL、REPLACED。两次 Worker 均 SUCCESS，均因 NO_ACTIVE_APPLIED_MODE 阻止，拟替换条目为 0。关闭后队列为空。此结果不覆盖系统后台或已有受管主题下的真实行为。
+初版 4909fd5 在 API 34 模拟器前台实测通过。修正前清单接收器未产出报告。修正后从设置开启，安装及覆盖安装 Lawnicons 2.18.0，分别记录 NEW_INSTALL、REPLACED。两次 Worker 均 SUCCESS，均因 NO_ACTIVE_APPLIED_MODE 阻止，拟替换条目为 0。关闭后队列为空。此结果不覆盖系统后台或已有受管主题下的真实行为。
+
+独立复审修复了应用退到桌面后动态接收器注销、旧任务覆盖报告及跨包状态错位。见[复审记录](docs/pr-1-review.md)。应用进程退出后不保证事件送达。
