@@ -42,9 +42,74 @@ class AutoAdaptCoreTest {
     private class Sink(var fail:Boolean=false):AutoAdaptResultSink { var saved=0;override fun save(result:AutoAdaptDryRunResult,enabled:Boolean){if(fail)error("sink");saved++} }
     private fun app(activity:String="pkg.Main")=InstalledApp("pkg",activity,activity,mock(Drawable::class.java))
     private fun baseline():File { val file=File(Files.createTempDirectory("auto-baseline").toFile(),"icons");ZipOutputStream(file.outputStream()).use{out->out.putNextEntry(ZipEntry("res/drawable-xxhdpi/pkg.png"));out.write(byteArrayOf(1));out.closeEntry()};return file }
-    private fun pack(vararg mappings:IconMapping)=IconPack("pack","pack",mappings.toList(),emptyList(),IconEffects(), drawableLoader = { null })
+    private fun pack(vararg mappings:IconMapping)=IconPack("pack","pack",mappings.toList(),emptyList(),IconEffects(), drawableLoader = { mock(Drawable::class.java) })
     private class Deps(val mode:ActiveThemeMode,val apps:List<InstalledApp>,val source:IconPackReadResult,val base:File?):AutoAdaptReadOnlyDependencies { override fun activeMode()=mode;override fun baseline()=base;override fun launcherApps(packageName:String)=apps;override fun selectedIconPack(packageName: String)=source }
     private fun engine(mode:ActiveThemeMode,apps:List<InstalledApp>,source:IconPackReadResult,base:File?=baseline())=AutoAdaptDryRunEngine(Deps(mode,apps,source,base))
+
+    private fun analyzeResource(loader: (String) -> Drawable?): AutoAdaptPackageResult {
+        val mapped = pack(IconMapping(ComponentKey("pkg", null), "icon")).copy(drawableLoader = loader)
+        return engine(ActiveThemeMode.ICON_PACK, listOf(app()), IconPackReadResult.Available(mapped))
+            .run(listOf(PendingPackageEvent("pkg", AutoAdaptEventType.NEW_INSTALL, 1))).packages.single()
+    }
+
+    @Test fun mappedButMissingDrawableNotPatchable() {
+        val result = analyzeResource { null }
+        assertEquals("RESOURCE_UNAVAILABLE", result.blockReason)
+        assertEquals(0, result.matchedComponents)
+        assertEquals(0, result.wouldPatchEntryCount)
+    }
+
+    @Test fun drawableLoadFailureNotPatchable() {
+        val result = analyzeResource { error("bad resource") }
+        assertEquals(AutoAdaptSourceStatus.RESOURCE_UNAVAILABLE, result.routes.single().sourceStatus)
+        assertTrue(result.routes.single().wouldPatchEntries.isEmpty())
+    }
+
+    @Test fun themeChangedDuringWorkDiscardsResultAndRequeues() {
+        var revision = 1L
+        val pending = Pending()
+        val sink = Sink()
+        val scheduler = Scheduler()
+        val event = pending.record("pkg", AutoAdaptEventType.NEW_INSTALL)
+        val drain = AutoAdaptWorkerDrain(pending, sink, { true }, {
+            revision++
+            AutoAdaptDryRunResult(1, emptyList())
+        }, scheduler, { revision })
+        assertTrue(drain.drain(listOf(event)))
+        assertEquals(0, sink.saved)
+        assertEquals(listOf(event), pending.snapshot())
+        assertEquals(1, scheduler.enqueued)
+    }
+
+    @Test fun conflictingActivityClaimsBlockWholePackage() {
+        val base = baseline()
+        ZipOutputStream(base.outputStream()).use { zip ->
+            zip.putNextEntry(ZipEntry("res/drawable-xxhdpi/pkg#Main.png"))
+            zip.write(byteArrayOf(1))
+            zip.closeEntry()
+        }
+        val apps = listOf(app("pkg.a.Main"), app("pkg.b.Main"))
+        val source = pack(IconMapping(ComponentKey("pkg", "pkg.a.Main"), "one"),
+            IconMapping(ComponentKey("pkg", "pkg.b.Main"), "two"))
+        val result = engine(ActiveThemeMode.ICON_PACK, apps, IconPackReadResult.Available(source), base)
+            .run(listOf(PendingPackageEvent("pkg", AutoAdaptEventType.NEW_INSTALL, 1))).packages.single()
+        assertEquals("POTENTIAL_ENTRY_CONFLICT", result.blockReason)
+        assertEquals(0, result.wouldPatchEntryCount)
+        assertTrue(result.routes.all { it.wouldPatchEntries.isEmpty() })
+    }
+
+    @Test fun receiverCannotReplayEventAfterOptOutAndReenable() {
+        val pending = Pending()
+        val scheduler = Scheduler()
+        val settings = object : AutoAdaptSettings {
+            override fun enabled() = true
+            override fun generation() = 3L
+        }
+        PackageEventHandler("self", settings, pending, scheduler)
+            .handle(android.content.Intent.ACTION_PACKAGE_ADDED, "pkg", false, generation = 1L)
+        assertTrue(pending.snapshot().isEmpty())
+        assertEquals(0, scheduler.enqueued)
+    }
 
     @Test fun disableDuringAnalysisCannotPublish() {
         val pending = Pending()

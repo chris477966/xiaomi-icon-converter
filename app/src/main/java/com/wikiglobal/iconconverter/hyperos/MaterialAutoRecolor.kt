@@ -34,7 +34,12 @@ object WallpaperMonetScheduler {
 
 /** Wallpaper event worker: it never discovers a new provider source; it only recolors cached masks. */
 class WallpaperMonetWorker(context:Context,params:WorkerParameters):CoroutineWorker(context,params){
-    override suspend fun doWork():Result{
+    override suspend fun doWork(): Result {
+        var result = Result.retry()
+        ThemeOperations.tryRun { result = recolor() }
+        return result
+    }
+    private suspend fun recolor():Result{
         val styleStore=MaterialStyleStore(applicationContext); val installedStore=MaterialInstalledStateStore(applicationContext); val installed=installedStore.load(); val style=styleStore.get()
         if(style.colorMode==MaterialColorMode.CUSTOM||!style.autoApplyWallpaperChanges||!installed.isMaterialInstalled)return Result.success()
         val paletteResolver = MaterialPaletteResolver(applicationContext)
@@ -62,10 +67,10 @@ class WallpaperMonetWorker(context:Context,params:WorkerParameters):CoroutineWor
             check(replacements.isNotEmpty());val patched=File(applicationContext.filesDir,"staging/wallpaper-patched-icons.zip");var installedSha=""
             val access=object:MaterialThemeAccess{
                 override fun copyCurrentTheme()=true // copied and SHA-checked by the coordinator before reaching RECOLOR
-                override fun installPatchedTheme():Boolean{HyperOs3ThemePatcher.patch(base,patched,replacements,profile.staticIconSize);val session=ThemeBackupManager(applicationContext.filesDir,root,FileThemeSessionStore(File(applicationContext.filesDir,"theme-session.txt"))).install(patched,"system-monet","MATERIAL_YOU",current.hash()).getOrThrow();installedSha=session.lastInstalledSha256.orEmpty();return true}
+                override fun installPatchedTheme():Boolean{HyperOs3ThemePatcher.patch(base,patched,replacements,profile.staticIconSize);val session=ThemeOperations.manager(applicationContext, root).install(patched,"system-monet","MATERIAL_YOU",current.hash()).getOrThrow();installedSha=session.lastInstalledSha256.orEmpty();return true}
                 override fun refreshIconCache()=root.refreshIconCache().success
             }
             check(MaterialAutoRecolorExecution.execute(MaterialAutoRecolorDecision.RECOLOR,access));installedStore.save(installed.copy(paletteHash=current.hash(),themeArchiveShaAfterInstall=installedSha,generatedAt=System.currentTimeMillis(),status=AutoRecolorStatus.UPDATED));Result.success()
-        }.getOrElse{installedStore.save(installed.copy(status=AutoRecolorStatus.FAILED));Result.success()}
+        }.getOrElse{installedStore.save(installedStore.load().copy(status=AutoRecolorStatus.FAILED));Result.success()}
     }
 }

@@ -41,6 +41,31 @@ class AutoAdaptStorageTest {
         File(context.filesDir, "icon-pack").deleteRecursively()
     }
 
+    @Test fun restoreDuringWorkRejectsOldSnapshotAcrossStoreInstances() {
+        val mode = ActiveThemeModeStore(context)
+        mode.saveApplied(mapOf("active" to "old"))
+        val initial = mode.revision()
+        val pending = PendingPackageStore(context)
+        pending.record("pkg", AutoAdaptEventType.NEW_INSTALL)
+        var scheduled = false
+        val scheduler = object : AutoAdaptWorkScheduler {
+            override fun enqueue() { scheduled = true }
+            override fun cancel() = Unit
+        }
+        val sink = AutoAdaptDryRunStore(context)
+        val before = sink.report()
+        val drain = AutoAdaptWorkerDrain(pending, sink, { true }, {
+            com.wikiglobal.iconconverter.hyperos.ThemeOperations.invalidate(context)
+            AutoAdaptDryRunResult(1, emptyList())
+        }, scheduler, mode::revision)
+        assertTrue(drain.drain(pending.snapshot()))
+        assertTrue(scheduled)
+        assertTrue(mode.revision() > initial)
+        assertEquals(ActiveThemeMode.NONE, mode.get())
+        assertEquals(before, sink.report())
+        assertEquals(1, pending.snapshot().size)
+    }
+
     @Test fun activePackSurvivesReopenAndAuditRejectsChangedFile() {
         val file = File(context.filesDir, "source.apk").apply { writeText("changed") }
         val prefs = context.getSharedPreferences("icon-pack-catalog", Context.MODE_PRIVATE)

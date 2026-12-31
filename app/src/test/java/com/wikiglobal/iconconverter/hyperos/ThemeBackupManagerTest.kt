@@ -125,10 +125,45 @@ class ThemeBackupManagerTest {
         val installed = fixture.manager.install(fixture.patched, "pack", "MATERIAL", null).getOrThrow()
         assertEquals(HyperOs3ThemePatcher.sha256(fixture.patched), installed.lastInstalledSha256)
     }
+    @Test fun rollbackSuccessClearsAppliedModeAndInstalledHash() {
+        var applied = true
+        val f = fixture("after-apply") { applied = false }
+        f.manager.install(f.patched, "pack", "ICON_PACK", null).getOrThrow()
+        assertTrue(applied)
+        f.fake.mutateNextInstall = { it.copy(mode = "600") }
+        val failure = f.manager.install(f.patched, "monet", "MATERIAL_YOU", "new").exceptionOrNull()
+        assertEquals(RollbackOutcome.RESTORED, (failure as ThemeRollbackException).outcome)
+        assertTrue(!applied)
+        assertEquals(null, f.store.load()!!.lastInstalledSha256)
+        assertEquals(f.session.original, f.fake.metadata())
+    }
+
+    @Test fun rollbackFailureInvalidatesAuditButKeepsRecoveryBackup() {
+        var applied = true
+        val f = fixture("rollback-unknown") { applied = false }
+        f.fake.mutateNextInstall = { first ->
+            f.fake.mutateNextInstall = { it.copy(mode = "601") }
+            first.copy(mode = "600")
+        }
+        val failure = f.manager.install(f.patched, "pack", "ICON_PACK", null).exceptionOrNull()
+        assertEquals(RollbackOutcome.UNKNOWN, (failure as ThemeRollbackException).outcome)
+        assertTrue(!applied)
+        assertTrue(f.store.load()!!.backup.isFile)
+    }
+
+    @Test fun failedPreinstallPreservesAppliedMode() {
+        var applied = true
+        val f = fixture("bad-input") { applied = false }
+        f.patched.writeText("invalid")
+        assertTrue(f.manager.install(f.patched, "pack", "ICON_PACK", null).isFailure)
+        assertTrue(applied)
+        assertEquals(0, f.fake.atomicWrites)
+    }
+
     private data class Fixture(val fake: FakeRoot, val store: MemoryStore, val manager: ThemeBackupManager, val session: ThemeSession, val patched: File)
-    private fun fixture(name: String): Fixture {
+    private fun fixture(name: String, invalidate: () -> Unit = {}): Fixture {
         val dir = Files.createTempDirectory(name).toFile(); val source = archive(File(dir, "source.zip"), "base"); val patched = archive(File(dir, "patched.zip"), "patched")
-        val fake = FakeRoot(source); val store = MemoryStore(); val manager = ThemeBackupManager(dir, fake, store)
+        val fake = FakeRoot(source); val store = MemoryStore(); val manager = ThemeBackupManager(dir, fake, store, invalidate)
         return Fixture(fake, store, manager, manager.ensureOriginalBackup("OS", "Launcher").getOrThrow(), patched)
     }
     private fun archive(file: File, marker: String): File = ZipOutputStream(file.outputStream()).use { out ->

@@ -28,7 +28,13 @@ class FileThemeSessionStore(private val file: File) : ThemeSessionStore {
     override fun clear() { if (file.exists()) file.delete() }
 }
 
-class ThemeBackupManager(private val filesDir: File, private val root: ThemeRootExecutor, private val store: ThemeSessionStore) {
+enum class RollbackOutcome { RESTORED, UNKNOWN }
+class ThemeRollbackException(val outcome: RollbackOutcome, message: String, cause: Throwable? = null) :
+    IllegalStateException(message, cause)
+
+class ThemeBackupManager(private val filesDir: File, private val root: ThemeRootExecutor, private val store: ThemeSessionStore,
+    private val invalidateApplied: () -> Unit = {}
+) {
     fun currentSession(): ThemeSession? = store.load()
     fun ownershipState(): ThemeOwnershipState {
         val session = store.load() ?: return ThemeOwnershipState.Unmanaged
@@ -81,16 +87,29 @@ class ThemeBackupManager(private val filesDir: File, private val root: ThemeRoot
 
     /** Performs exactly one restore attempt; atomicInstall itself never recurses into rollback. */
     private fun rollbackAfterInstallFailure(session: ThemeSession, diff: ThemeMetadataDiff, rootFailure: RootOperationFailure? = null): Nothing {
+        // The previous install is no longer trustworthy, even if rollback itself fails.
+        invalidateApplied()
+        try {
+            rollbackOriginal(session, diff, rootFailure)
+        } catch (failure: ThemeRollbackException) {
+            throw failure
+        } catch (failure: Exception) {
+            throw ThemeRollbackException(RollbackOutcome.UNKNOWN, "ROLLBACK_FAILED: ${failure.message}", failure)
+        }
+    }
+
+    private fun rollbackOriginal(session: ThemeSession, diff: ThemeMetadataDiff, rootFailure: RootOperationFailure?): Nothing {
         val rollback = root.atomicInstall(session.backup, SuThemeRootExecutor.ACTIVE_ICONS, session.original)
         val restored = root.inspect(SuThemeRootExecutor.ACTIVE_ICONS)
         val restoredDiff = ThemeMetadataVerifier.compare(session.original.sha256, session.original, restored)
         if (!restoredDiff.allMatch) {
-            error("ROLLBACK_FAILED:\nrootFailure=${rollback.failure ?: rootFailure}\n${ThemeMetadataVerifier.diagnostic(restoredDiff)}")
+            throw ThemeRollbackException(RollbackOutcome.UNKNOWN, "ROLLBACK_FAILED:\nrootFailure=${rollback.failure ?: rootFailure}\n${ThemeMetadataVerifier.diagnostic(restoredDiff)}")
         }
         val installDetail = rootFailure?.let { "installRootFailure=$it\n" }.orEmpty()
         val status = if (rollback.success) "ROLLBACK_SUCCEEDED" else "ROLLBACK_SUCCEEDED_WITH_OPERATION_WARNING"
         val rollbackDetail = if (rollback.success) "" else "rootFailure=${rollback.failure}\n"
-        error("$status:\n$installDetail$rollbackDetail${ThemeMetadataVerifier.diagnostic(diff)}")
+        store.save(session.copy(lastInstalledSha256 = null, paletteHash = null))
+        throw ThemeRollbackException(RollbackOutcome.RESTORED, "$status:\n$installDetail$rollbackDetail${ThemeMetadataVerifier.diagnostic(diff)}")
     }
     fun restore(): Result<Unit> = runCatching {
         val session = store.load() ?: error("No managed backup")
