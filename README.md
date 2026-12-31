@@ -6,16 +6,13 @@ Xiaomi Icon Converter 是一款面向 HyperOS 的图标转换与主题辅助工�
 
 **升级提醒**：v1.0.1 与 v1.0 签名不同，无法覆盖安装。请先在旧版恢复原主题并备份图标包和配置，确认恢复成功后再卸载。卸载会清除本地主题备份及应用数据。
 
-工具页的自动适配默认关闭，开启后仅生成试运行报告。参见[工程状态](PROJECT_STATUS.md)、[差异矩阵](docs/audit.md)、[验收清单](docs/device-checklist.md)、[变更记录](CHANGELOG.md)和[路线图](ROADMAP.md)。
-
 [下载 v1.0.1 APK](https://github.com/chris477966/xiaomi-icon-converter/releases/tag/v1.0.1)
 
 ### 1.0.1 兼容性说明
 
 - 系统主题没有活动图标文件时，仅读取系统自带的默认归档作为基础。无法确认文件缺失、没有有效默认归档或主题被外部替换时会阻止直接写入。
 - 多个包共用同名入口时保留各自的包名图标，跳过有歧义的共享入口。图标包内有文本和编译版 XML 时优先读取文本资产。
-- 开启自动适配试运行后，应用在本地记录当前用户的启动应用包名及安装和更新时间。进程存活时通过系统广播和 LauncherApps 回调检测变化，回到前台时补查。关闭后清除检测快照和待处理事件，保留最近报告。进程停止期间不保证实时送达，安装后又在补查前卸载的应用可能无法发现。
-
+- 开启自动适配试运行后，应用在本地记录当前用户的启动应用包名及安装和更新时间。进程存活时通过系统广播和 LauncherApps 回调检测变化，回到前台时补查。关闭后清除检测快照和待处理事件，保留最近报告。
 ## 功能概览
 
 ### Icon Pack
@@ -34,7 +31,6 @@ Xiaomi Icon Converter 是一款面向 HyperOS 的图标转换与主题辅助工�
 - 选择图标样式、形状和资源来源
 - 导出 Material 资源诊断信息
 - 延迟预览 Bitmap 解码，降低首次进入页面的开销
-- 使用 36 项 LRU 预览缓存，减少重复解码和重组
 
 ### HyperOS 工具
 
@@ -43,16 +39,6 @@ Xiaomi Icon Converter 是一款面向 HyperOS 的图标转换与主题辅助工�
 - 应用或恢复图标主题
 - 在执行主题变更前提供基础主题确认
 - 保留主题备份、恢复和完整诊断导出能力
-
-## 界面与性能
-
-- 采用简约、Apple 风格的视觉层级和留白
-- 重排首页、Icon Pack、Material You 与 Settings 页面
-- 底部采用半透明液态玻璃风格操作栏
-- 以分组卡片呈现图标包、状态和诊断信息
-- 将主要操作统一收纳到底部操作栏，减少页面视觉噪音
-
-本次版本的 UI 和预览性能优化不改变 Icon Pack 匹配/parser 行为，也不改变 HyperOS apply、Root 或 Material 处理逻辑。
 
 ## 推荐使用流程
 
@@ -92,8 +78,6 @@ apksigner verify --verbose --print-certs app/build/outputs/apk/debug/app-debug.a
 ```text
 app/build/outputs/apk/debug/app-debug.apk
 ```
-
-发布前必须确认 APK 的 application ID、版本号、签名和 SHA-256，并对从 GitHub 下载的 Release asset 重新执行验证。Debug APK 使用 Android Debug 签名，适合直接安装测试；它不是应用商店签名包。
 
 ## 开发说明
 
