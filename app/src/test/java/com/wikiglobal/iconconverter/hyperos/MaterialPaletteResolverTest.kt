@@ -28,6 +28,21 @@ class MaterialPaletteResolverTest {
         assertEquals(MaterialPaletteSource.SYSTEM_MONET, result.source)
         assertEquals(system, result.palette)
         assertTrue(result.fallbackUsed)
+        assertTrue(result.fallbackNotice!!.contains("系统配色"))
+    }
+
+    @Test fun `yellow live wallpaper replaces blue fallback and clears notice`() = runBlocking {
+        val yellow = 0xffe1bf60.toInt()
+        var colors: WallpaperColorState? = null
+        val resolver = MaterialPaletteResolver(WallpaperColorSource { colors }) { system }
+        val style = MaterialStyle(MaterialColorMode.WALLPAPER_AUTO)
+        assertTrue(resolver.resolve(style)!!.fallbackNotice != null)
+        colors = WallpaperColorState(yellow, null, null, "yellow")
+        val next = resolver.resolve(style)!!
+        assertEquals(yellow, next.seedColor)
+        assertEquals(MaterialPaletteFactory.fromSeed(yellow), next.palette)
+        assertEquals(null, next.fallbackNotice)
+        assertEquals(null, resolver.resolve(MaterialStyle(MaterialColorMode.SYSTEM_MONET))!!.fallbackNotice)
     }
 
     @Test fun `system and custom modes use the same resolver`() = runBlocking {
