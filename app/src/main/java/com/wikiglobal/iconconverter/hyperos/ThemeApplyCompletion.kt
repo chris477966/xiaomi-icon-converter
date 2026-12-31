@@ -1,6 +1,13 @@
 package com.wikiglobal.iconconverter.hyperos
 
-/** Runs only after ThemeBackupManager has verified the installed archive. It never force-stops Launcher. */
+/** Only for explicit foreground operations. A launcher failure must not undo a verified install. */
 object ThemeApplyCompletion {
-    fun softRefresh(root: ThemeRootExecutor): Boolean = root.refreshIconCache().success
+    fun restartAfterSuccess(root: ThemeRootExecutor, result: Result<*>): Boolean {
+        if (result.isFailure) return false
+        return try {
+            root.restartLauncher().success
+        } catch (_: Exception) {
+            false
+        }
+    }
 }

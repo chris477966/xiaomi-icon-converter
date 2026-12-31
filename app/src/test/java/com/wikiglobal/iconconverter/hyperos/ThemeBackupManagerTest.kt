@@ -189,6 +189,6 @@ class ThemeBackupManagerTest {
             return if (atomicResults.isEmpty()) RootOperation(true) else atomicResults.removeAt(0)
         }
         override fun refreshIconCache() = RootOperation(true)
-        override fun forceStopLauncher() = RootOperation(true)
+        override fun restartLauncher() = RootOperation(true)
     }
 }

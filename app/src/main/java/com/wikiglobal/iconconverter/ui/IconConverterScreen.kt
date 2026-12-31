@@ -124,7 +124,7 @@ fun IconConverterScreen(
                 GlassBottomDock(
                     selectedMode = state.themeMode,
                     onMode = onThemeMode,
-                    applyLabel = if (state.rootAvailable) "应用到 HyperOS 3" else "检查 Root 并继续",
+                    applyLabel = if (state.rootAvailable) "应用并重启桌面" else "检查 Root 并继续",
                     applyEnabled = canApply && !state.themeOperationRunning,
                     onApply = if (state.rootAvailable) onApplyTheme else onCheckRoot,
                 )
@@ -992,7 +992,7 @@ private fun SystemToolsScreen(
         SettingsGroup("主题维护") {
             SettingsAction("检查 Root", "确认系统权限状态", true, check)
             SettingsDivider()
-            SettingsAction("恢复主题", "恢复到应用前的主题", state.rootAvailable, restore)
+            SettingsAction("恢复主题", "恢复应用前的主题并重启桌面", state.rootAvailable, restore)
             SettingsDivider()
             SettingsAction("刷新图标缓存", "让桌面重新读取图标", state.rootAvailable, refresh)
             SettingsDivider()

@@ -543,8 +543,8 @@ class IconConverterViewModel(application: Application) : AndroidViewModel(applic
             val patched = java.io.File(getApplication<Application>().filesDir, "staging/patched-monet-icons.zip")
             HyperOs3ThemePatcher.patch(base, patched, plan.replacements, profile.staticIconSize)
             check(ThemeApplicationPlanVerifier.verify(patched, plan)) { "PATCH_PLAN_BYTES_VERIFICATION_FAILED" }
-            val installedSession = backupManager.install(patched, "system-monet", "MATERIAL_YOU", monet.palette!!.hash()).getOrThrow()
-            AppliedThemeResult(plan, installedSession.lastInstalledSha256.orEmpty(), if (ThemeApplyCompletion.softRefresh(rootExecutor)) LauncherRefreshStatus.SUCCESS else LauncherRefreshStatus.FAILED)
+            val installedSession = backupManager.install(patched, "system-monet", "MATERIAL_YOU", monet.palette!!.hash())
+            AppliedThemeResult(plan, installedSession.getOrThrow().lastInstalledSha256.orEmpty(), if (ThemeApplyCompletion.restartAfterSuccess(rootExecutor, installedSession)) LauncherRefreshStatus.SUCCESS else LauncherRefreshStatus.FAILED)
         } }.onSuccess { applied ->
             val monet = _uiState.value.monet
             installedMaterialStore.save(MaterialInstalledState(true, monet.style.colorMode, monet.palette!!.hash(), monet.style.customSeedColor, monet.style.shape, monet.dark, System.currentTimeMillis(), applied.archiveSha, monet.style.followWallpaperMonet, AutoRecolorStatus.IDLE))
@@ -706,8 +706,8 @@ class IconConverterViewModel(application: Application) : AndroidViewModel(applic
             val patched = java.io.File(getApplication<Application>().filesDir, "staging/patched-icons.zip")
             HyperOs3ThemePatcher.patch(base, patched, plan.replacements, profile.staticIconSize)
             check(ThemeApplicationPlanVerifier.verify(patched, plan)) { "PATCH_PLAN_BYTES_VERIFICATION_FAILED" }
-            val installed = backupManager.install(patched, pack.packageName, "ICON_PACK", null).getOrThrow()
-            AppliedThemeResult(plan, installed.lastInstalledSha256.orEmpty(), if (ThemeApplyCompletion.softRefresh(rootExecutor)) LauncherRefreshStatus.SUCCESS else LauncherRefreshStatus.FAILED)
+            val installed = backupManager.install(patched, pack.packageName, "ICON_PACK", null)
+            AppliedThemeResult(plan, installed.getOrThrow().lastInstalledSha256.orEmpty(), if (ThemeApplyCompletion.restartAfterSuccess(rootExecutor, installed)) LauncherRefreshStatus.SUCCESS else LauncherRefreshStatus.FAILED)
         } }.onSuccess { applied -> installedMaterialStore.save(MaterialInstalledState()); activeThemeModeStore.saveApplied(sources); _uiState.value = _uiState.value.copy(themeOperationRunning = false, lastApplySummary = summary("ICON_PACK", applied), lastApplyRoutes = routeDiagnostics(applied), message = applyMessage(applied)) }
             .onFailure { error -> _uiState.value = _uiState.value.copy(themeOperationRunning = false, message = error.message ?: "应用失败，请检查主题状态") }
     }
@@ -732,13 +732,14 @@ class IconConverterViewModel(application: Application) : AndroidViewModel(applic
             finalReplacementEntries = route.finalReplacementEntries
         )
     }
-    private fun applyMessage(applied: AppliedThemeResult): String = "已应用 ${applied.plan.plannedComponentCount} 个应用 · 更新 ${applied.plan.totalReplacementCount} 个主题条目" + if (applied.refreshStatus == LauncherRefreshStatus.SUCCESS) "" else "；桌面刷新请求失败，可在工具页重试"
+    private fun applyMessage(applied: AppliedThemeResult): String = "已应用 ${applied.plan.plannedComponentCount} 个应用 · 更新 ${applied.plan.totalReplacementCount} 个主题条目" + if (applied.refreshStatus == LauncherRefreshStatus.SUCCESS) " · 桌面已重启" else "；未确认桌面重启，请在设置中重试"
 
     fun restoreOriginalTheme() = themeOperation {
         _uiState.value = _uiState.value.copy(themeOperationRunning = true, message = null)
         val result = withContext(Dispatchers.IO) { backupManager.restore() }
         if (result.isSuccess) ThemeOperations.invalidate(getApplication())
-        _uiState.value = if (result.isSuccess) _uiState.value.copy(themeOperationRunning = false, message = "原主题已安全恢复") else _uiState.value.copy(themeOperationRunning = false, message = result.exceptionOrNull()?.message ?: "恢复失败")
+        val restarted = withContext(Dispatchers.IO) { ThemeApplyCompletion.restartAfterSuccess(rootExecutor, result) }
+        _uiState.value = if (result.isSuccess) _uiState.value.copy(themeOperationRunning = false, message = if (restarted) "原主题已恢复，桌面已重启" else "原主题已恢复，未确认桌面重启，请在设置中重试") else _uiState.value.copy(themeOperationRunning = false, message = result.exceptionOrNull()?.message ?: "恢复失败")
     }
 
     fun refreshIconCache() = themeOperation {
@@ -748,7 +749,7 @@ class IconConverterViewModel(application: Application) : AndroidViewModel(applic
     }
     fun forceRestartLauncher() = themeOperation {
         _uiState.value = _uiState.value.copy(themeOperationRunning = true, message = null)
-        val result = withContext(Dispatchers.IO) { rootExecutor.forceStopLauncher() }
+        val result = withContext(Dispatchers.IO) { rootExecutor.restartLauncher() }
         _uiState.value = _uiState.value.copy(themeOperationRunning = false, message = if (result.success) "已强制重启桌面" else "强制重启桌面失败：${result.message}")
     }
 

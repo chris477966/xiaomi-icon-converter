@@ -9,7 +9,13 @@
 - 技术债包括旧存储仍保留、进程退出后的广播送达限制，以及 API 弃用警告。首次构建出现 Kotlin GC overhead，已设 2 GiB 共享堆并限制并发。
 - 下一阶段先验证广播送达并明确只读快照语义，见[路线图](ROADMAP.md)。未经审批不得发布。
 
-## PR #1 二次复审
+## 前台应用与恢复复测
+
+- 在 7969642 之后新增前台重启逻辑，Debug / Release 各 36 套、234 项通过。前台手动应用及恢复成功后检查默认桌面并重启小米桌面，重启失败单独提示。后台壁纸任务和 Auto Adapt 不调用此逻辑。
+- REDMI K90、HyperOS 4、API 37、KernelSU。用户选用非默认系统图标后，Arcticons 应用 53 个组件、105 个条目。应用和恢复均观测到新的桌面进程，桌面外观随操作切换，恢复后的 SHA-256、属主、权限和 SELinux 标签与备份一致。
+- 已知阻塞项：系统默认主题缺少活动 icons 文件。两个包共用同一完整 Activity 类名时 Material You 因条目冲突中止。Aivy 的二进制 XML 排在文本资产前面，解析器未读到映射。新安装广播被系统策略拦截，覆盖安装产生 REPLACED 并完成试运行。尚未验证 Material You 成功写入后的重启。
+
+## PR #1 二次复审（历史记录）
 
 - 在 ed6ea39 上新增 11 项测试。JDK 17、SDK 35、Build Tools 34.0.0 本地执行 clean test assembleDebug、verify-apk.sh 和 verify-lawnicons-provider.sh 通过。仅验证 Debug APK 本身，未验证本次构建与历史安装包的签名兼容性。
 - 前台主题操作与壁纸任务共用进程内互斥锁。安装后触发回滚时清理模式和 Material 安装记录。回滚成功后清理会话中的安装摘要，回滚无法确认时保留备份。安装前失败保留原绑定。

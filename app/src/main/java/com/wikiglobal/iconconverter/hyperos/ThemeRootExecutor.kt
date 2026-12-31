@@ -53,7 +53,7 @@ interface ThemeRootExecutor {
     fun copySystemFileTo(source: String, destination: File): RootOperation
     fun atomicInstall(localArchive: File, target: String, original: ThemeFileMetadata): RootOperation
     fun refreshIconCache(): RootOperation
-    fun forceStopLauncher(): RootOperation
+    fun restartLauncher(): RootOperation
 }
 
 /** Real root executor. It never runs on creation: callers must invoke it after a user action. */
@@ -102,8 +102,26 @@ class SuThemeRootExecutor : ThemeRootExecutor {
     }
     /** User-triggered only. This never force-stops Launcher. */
     override fun refreshIconCache(): RootOperation = run("am broadcast -a miui.intent.action.THEME_CHANGED")
-    /** User-triggered only, shown as a separate operation when cache refresh did not take effect. */
-    override fun forceStopLauncher(): RootOperation = run("am force-stop com.miui.home")
+    /** Current user only. HyperOS usually rebinds Home immediately after force-stop. */
+    override fun restartLauncher(): RootOperation = run(
+        """
+        home=${'$'}(cmd package resolve-activity --brief --user current -a android.intent.action.MAIN -c android.intent.category.HOME | tail -n 1)
+        case "${'$'}home" in com.miui.home/*) ;; *) echo "当前默认桌面不是小米桌面"; exit 1 ;; esac
+        before=${'$'}(pidof com.miui.home)
+        am force-stop --user current com.miui.home || exit 1
+        for i in 1 2 3 4 5 6 7 8 9 10; do
+          sleep 0.2
+          after=${'$'}(pidof com.miui.home)
+          if [ -n "${'$'}after" ] && [ "${'$'}after" != "${'$'}before" ]; then exit 0; fi
+          if [ "${'$'}i" = 4 ]; then
+            am start --user current -a android.intent.action.MAIN -c android.intent.category.HOME -p com.miui.home
+          fi
+        done
+        echo "未检测到新的桌面进程"
+        exit 1
+        """.trimIndent()
+    )
+
     private fun run(command: String, fallback: RootOperationFailure? = null): RootOperation = runCatching {
         val process = ProcessBuilder("su", "-c", command).redirectErrorStream(true).start()
         val text = process.inputStream.bufferedReader().readText().trim()
