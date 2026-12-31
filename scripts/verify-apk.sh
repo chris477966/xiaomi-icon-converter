@@ -9,8 +9,14 @@ if [[ -z "$sdk_root" ]]; then
   exit 2
 fi
 
-aapt2_path=$(find "$sdk_root/build-tools" -type f -name aapt2 -perm -111 | sort | tail -n 1)
-apksigner_path=$(find "$sdk_root/build-tools" -type f -name apksigner -perm -111 | sort | tail -n 1)
+aapt2_path=
+apksigner_path=
+for dir in "$sdk_root"/build-tools/*; do
+  if [[ -x "$dir/aapt2" && -x "$dir/apksigner" ]]; then
+    aapt2_path="$dir/aapt2"
+    apksigner_path="$dir/apksigner"
+  fi
+done
 if [[ -z "$aapt2_path" || -z "$apksigner_path" ]]; then
   echo "Android build-tools with aapt2 and apksigner are required." >&2
   exit 2
@@ -18,11 +24,11 @@ fi
 
 file "$apk_path"
 unzip -t "$apk_path"
-badging=$($aapt2_path dump badging "$apk_path")
+badging=$("$aapt2_path" dump badging "$apk_path")
 printf '%s\n' "$badging"
 grep -Fq "package: name='com.wikiglobal.iconconverter'" <<<"$badging"
 grep -q '^launchable-activity:' <<<"$badging"
 grep -Eq "^application:.*icon='[^']+'" <<<"$badging"
 "$apksigner_path" verify --verbose --print-certs "$apk_path"
-/usr/bin/stat -f '%z bytes' "$apk_path"
+printf '%s bytes\n' "$(wc -c < "$apk_path")"
 shasum -a 256 "$apk_path"

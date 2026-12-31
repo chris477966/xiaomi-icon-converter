@@ -36,7 +36,19 @@ object HyperOsThemeReplacementPlanner {
     fun plan(base: File, rendered: List<RenderedThemeActivityIcon>): ThemeApplicationPlan = plan(HyperOsThemeArchiveIndex.from(base), rendered)
     fun plan(index: HyperOsThemeArchiveIndex, rendered: List<RenderedThemeActivityIcon>): ThemeApplicationPlan {
         val ordered = rendered.sortedWith(compareBy<RenderedThemeActivityIcon> { it.packageName }.thenBy { it.identity.launcherActivity })
-        val routes = ordered.map { icon -> icon to HyperOsThemeEntryResolver.resolve(index, icon.identity) }
+        val rawRoutes = ordered.map { icon -> icon to HyperOsThemeEntryResolver.resolve(index, icon.identity) }
+        // Unrelated packages can expose the same fully-qualified Activity (e.g. white-label apps).
+        // Keep each package PNG and leave a shared Activity entry untouched, even via alias routes.
+        val shared = rawRoutes.groupBy { it.second.currentActivityEntry }
+            .filterValues { owners -> owners.map { it.first.packageName }.distinct().size > 1 }.keys
+        val routes = rawRoutes.map { (icon, route) ->
+            icon to route.copy(
+                directMatchedEntries = route.directMatchedEntries - shared,
+                targetFallbackMatchedEntries = route.targetFallbackMatchedEntries - shared,
+                legacyThemeAliasEntries = route.legacyThemeAliasEntries - shared,
+                finalReplacementEntries = route.finalReplacementEntries.filter { it == route.packageEntry || it !in shared }
+            )
+        }
         val selected = linkedMapOf<String, Pair<RenderedThemeActivityIcon, ByteArray>>()
         val conflicts = mutableListOf<ThemeEntryConflict>(); val baseOwners = mutableSetOf<String>()
         fun claim(entry:String, icon:RenderedThemeActivityIcon, allowDirectOwner:Boolean) {
@@ -47,7 +59,7 @@ object HyperOsThemeReplacementPlanner {
         routes.forEach { (icon,route) -> if(baseOwners.add(route.packageEntry)) selected[route.packageEntry]=icon to icon.png }
         // The current PackageManager launcher component is authoritative even when
         // this archive has never had an entry for it.
-        routes.forEach { (icon,route) -> claim(route.currentActivityEntry,icon,true) }
+        routes.forEach { (icon,route) -> if(route.currentActivityEntry !in shared) claim(route.currentActivityEntry,icon,true) }
         // Direct entries establish ownership before any target fallback may claim them.
         routes.forEach { (icon,route) -> route.directMatchedEntries.forEach { entry ->
             // A different component's authoritative current entry outranks this

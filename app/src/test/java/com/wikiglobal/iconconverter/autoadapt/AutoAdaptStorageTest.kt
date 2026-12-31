@@ -1,6 +1,14 @@
 package com.wikiglobal.iconconverter.autoadapt
 
 import android.content.Context
+import android.graphics.drawable.ColorDrawable
+import com.wikiglobal.iconconverter.model.AppIconAssignment
+import com.wikiglobal.iconconverter.model.IconAssignmentType
+import com.wikiglobal.iconconverter.model.IconMatch
+import com.wikiglobal.iconconverter.model.InstalledApp
+import com.wikiglobal.iconconverter.model.MatchConfidence
+import com.wikiglobal.iconconverter.model.MatchStatus
+import com.wikiglobal.iconconverter.iconpack.IconPackProvider
 import com.wikiglobal.iconconverter.hyperos.HyperOs3ThemePatcher
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -31,6 +39,88 @@ class AutoAdaptStorageTest {
             context.getSharedPreferences(it, Context.MODE_PRIVATE).edit().clear().commit()
         }
         File(context.filesDir, "icon-pack").deleteRecursively()
+    }
+
+    @Test fun restoreDuringWorkRejectsOldSnapshotAcrossStoreInstances() {
+        val mode = ActiveThemeModeStore(context)
+        mode.saveApplied(mapOf("active" to "old"))
+        val initial = mode.revision()
+        val pending = PendingPackageStore(context)
+        pending.record("pkg", AutoAdaptEventType.NEW_INSTALL)
+        var scheduled = false
+        val scheduler = object : AutoAdaptWorkScheduler {
+            override fun enqueue() { scheduled = true }
+            override fun cancel() = Unit
+        }
+        val sink = AutoAdaptDryRunStore(context)
+        val before = sink.report()
+        val drain = AutoAdaptWorkerDrain(pending, sink, { true }, {
+            com.wikiglobal.iconconverter.hyperos.ThemeOperations.invalidate(context)
+            AutoAdaptDryRunResult(1, emptyList())
+        }, scheduler, mode::revision)
+        assertTrue(drain.drain(pending.snapshot()))
+        assertTrue(scheduled)
+        assertTrue(mode.revision() > initial)
+        assertEquals(ActiveThemeMode.NONE, mode.get())
+        assertEquals(before, sink.report())
+        assertEquals(1, pending.snapshot().size)
+    }
+
+    @Test fun activePackSurvivesReopenAndAuditRejectsChangedFile() {
+        val file = File(context.filesDir, "source.apk").apply { writeText("changed") }
+        val prefs = context.getSharedPreferences("icon-pack-catalog", Context.MODE_PRIVATE)
+        val packs = """[{"id":"a"},{"id":"b","path":"$file","signature":"old"}]"""
+        prefs.edit().putString("packs", packs).commit()
+        IconPackProvider(context).setActiveId("b")
+        IconPackProvider(context).setActiveId("unknown")
+        assertEquals("b", IconPackProvider(context).activeId())
+        val mode = ActiveThemeModeStore(context)
+        val provider = IconPackProvider(context)
+        mode.saveApplied(mode.capture("b", emptyList(), provider))
+        assertEquals(IconPackReadResult.ShaMismatch, AndroidAutoAdaptReadOnlyDependencies(context).selectedIconPack("pkg"))
+        provider.setActiveId("a")
+        assertEquals(IconPackReadResult.Changed, AndroidAutoAdaptReadOnlyDependencies(context).selectedIconPack("pkg"))
+        provider.setActiveId("b")
+        prefs.edit().putString("packs", packs.replace("old", "new")).commit()
+        assertEquals(IconPackReadResult.Changed, AndroidAutoAdaptReadOnlyDependencies(context).selectedIconPack("pkg"))
+        prefs.edit().putString("packs", packs).commit()
+        assertEquals(packs, prefs.getString("packs", null))
+    }
+
+    @Test fun manualChangesOnlyBlockTheAffectedEventAndRestoreClearsSnapshot() {
+        val prefs = context.getSharedPreferences("icon-pack-catalog", Context.MODE_PRIVATE)
+        val packs = """[{"id":"a","signature":"primary"},{"id":"b","signature":"manual"}]"""
+        prefs.edit().putString("packs", packs).commit()
+        val provider = IconPackProvider(context)
+        val mode = ActiveThemeModeStore(context)
+        val manual = AppIconAssignment("pkg", "b", "star", IconAssignmentType.MANUAL, resourceIdentifier = 42)
+        val match = IconMatch(InstalledApp("pkg", "main", "app", ColorDrawable()),
+            MatchStatus.PACKAGE, MatchConfidence.HIGH, "star",
+            assignmentType = IconAssignmentType.MANUAL, sourceIconPackId = "b", resourceIdentifier = 42)
+        mode.saveApplied(mode.capture("a", listOf(match), provider))
+        assertTrue(mode.agreesWith("a", "pkg", manual, provider))
+        assertFalse(mode.agreesWith("a", "pkg", manual.copy(resourceName = "moon"), provider))
+        assertFalse(mode.agreesWith("a", "pkg", null, provider))
+        prefs.edit().putString("packs", packs.replace("manual", "updated")).commit()
+        val reopened = IconPackProvider(context)
+        assertFalse(mode.agreesWith("a", "pkg", manual, reopened))
+        assertTrue(mode.agreesWith("a", "unrelated", null, reopened))
+        mode.set(ActiveThemeMode.NONE)
+        assertFalse(mode.agreesWith("a", "unrelated", null, reopened))
+    }
+
+    @Test fun auditSummaryRefreshesAcrossStoreInstancesUntilUnsubscribed() {
+        val ui = AutoAdaptDryRunStore(context)
+        var seen = 0L
+        val stop = ui.observeSummary { seen = ui.summary().timestamp }
+        val worker = AutoAdaptDryRunStore(context)
+        worker.save(AutoAdaptDryRunResult(10, emptyList()), true)
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertEquals(10L, seen)
+        stop()
+        worker.save(AutoAdaptDryRunResult(11, emptyList()), true)
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertEquals(10L, seen)
     }
 
     @After fun tearDown() { File(context.filesDir, "icon-pack").deleteRecursively() }

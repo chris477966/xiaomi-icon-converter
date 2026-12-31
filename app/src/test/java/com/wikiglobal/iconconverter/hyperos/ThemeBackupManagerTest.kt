@@ -125,10 +125,141 @@ class ThemeBackupManagerTest {
         val installed = fixture.manager.install(fixture.patched, "pack", "MATERIAL", null).getOrThrow()
         assertEquals(HyperOs3ThemePatcher.sha256(fixture.patched), installed.lastInstalledSha256)
     }
+    @Test fun rollbackSuccessClearsAppliedModeAndInstalledHash() {
+        var applied = true
+        val f = fixture("after-apply") { applied = false }
+        f.manager.install(f.patched, "pack", "ICON_PACK", null).getOrThrow()
+        assertTrue(applied)
+        f.fake.mutateNextInstall = { it.copy(mode = "600") }
+        val failure = f.manager.install(f.patched, "monet", "MATERIAL_YOU", "new").exceptionOrNull()
+        assertEquals(RollbackOutcome.RESTORED, (failure as ThemeRollbackException).outcome)
+        assertTrue(!applied)
+        assertEquals(null, f.store.load()!!.lastInstalledSha256)
+        assertEquals(f.session.original, f.fake.metadata())
+    }
+
+    @Test fun rollbackFailureInvalidatesAuditButKeepsRecoveryBackup() {
+        var applied = true
+        val f = fixture("rollback-unknown") { applied = false }
+        f.fake.mutateNextInstall = { first ->
+            f.fake.mutateNextInstall = { it.copy(mode = "601") }
+            first.copy(mode = "600")
+        }
+        val failure = f.manager.install(f.patched, "pack", "ICON_PACK", null).exceptionOrNull()
+        assertEquals(RollbackOutcome.UNKNOWN, (failure as ThemeRollbackException).outcome)
+        assertTrue(!applied)
+        assertTrue(f.store.load()!!.backup.isFile)
+    }
+
+    @Test fun failedPreinstallPreservesAppliedMode() {
+        var applied = true
+        val f = fixture("bad-input") { applied = false }
+        f.patched.writeText("invalid")
+        assertTrue(f.manager.install(f.patched, "pack", "ICON_PACK", null).isFailure)
+        assertTrue(applied)
+        assertEquals(0, f.fake.atomicWrites)
+    }
+
+    private class DefaultFixture {
+        val dir = Files.createTempDirectory("missing-overlay").toFile()
+        val stock = File(dir, "stock.zip")
+        val patched = File(dir, "patched.zip")
+        val store = FileThemeSessionStore(File(dir, "session"))
+        var overlay: ThemeFileMetadata? = null
+        var readable = true
+        var corruptMode = false
+        var removals = 0
+        val root = object : ThemeRootExecutor {
+            override fun isRootAvailable() = true
+            override fun inspect(path: String) = overlay
+            override fun overlayAbsent() = readable && overlay == null
+            override fun defaultOverlayMetadata() = ThemeFileMetadata(HyperOs3ThemePatcher.sha256(stock),
+                stock.length(), 6101, 6101, "644", "u:object_r:theme_data_file:s0")
+            override fun copySystemFileTo(source: String, destination: File): RootOperation {
+                assertEquals(SuThemeRootExecutor.DEFAULT_ICONS, source)
+                stock.copyTo(destination)
+                return RootOperation(true)
+            }
+            override fun createOverlay(localArchive: File, metadata: ThemeFileMetadata): RootOperation {
+                check(overlay == null)
+                overlay = metadata.copy(sha256 = HyperOs3ThemePatcher.sha256(localArchive),
+                    mode = if (corruptMode) "600" else metadata.mode)
+                return RootOperation(true)
+            }
+            override fun removeOverlay(expectedSha: String): Boolean {
+                if (expectedSha != overlay?.sha256) return false
+                removals++
+                overlay = null
+                return true
+            }
+            override fun atomicInstall(localArchive: File, target: String, original: ThemeFileMetadata) =
+                error("must never install stock as an override")
+            override fun refreshIconCache() = error("unexpected refresh")
+            override fun restartLauncher() = error("unexpected restart")
+        }
+        fun manager() = ThemeBackupManager(dir, root, store)
+        fun install() = manager().install(patched, "pack", "ICON_PACK", null)
+    }
+
+    private fun defaults() = DefaultFixture().also { archive(it.stock, "stock"); archive(it.patched, "custom") }
+
+    @Test fun defaultThemeRestoresAbsenceAcrossReopen() {
+        val f = defaults()
+        val sha = HyperOs3ThemePatcher.sha256(f.stock)
+        assertTrue(f.install().getOrThrow().originallyAbsent)
+        assertTrue(f.manager().ownershipState() is ThemeOwnershipState.ManagedInstalled)
+        f.manager().restore().getOrThrow()
+        assertNull(f.overlay)
+        assertNull(f.store.load())
+        assertEquals(1, f.removals)
+        assertEquals(sha, HyperOs3ThemePatcher.sha256(f.stock))
+    }
+
+    @Test fun unreadableIsNotMissing() {
+        val f = defaults()
+        f.readable = false
+        assertTrue(f.install().isFailure)
+        assertNull(f.store.load())
+        assertNull(f.overlay)
+    }
+
+    @Test fun changedDefaultOverlayIsNeverRemoved() {
+        val f = defaults()
+        f.install().getOrThrow()
+        f.overlay = f.overlay!!.copy(sha256 = "external")
+        assertTrue(f.manager().restore().isFailure)
+        assertEquals(0, f.removals)
+        assertEquals("external", f.overlay?.sha256)
+    }
+
+    @Test fun overlayAppearingDuringPreparationBlocksInstall() {
+        val f = defaults()
+        val session = f.manager().ensureOriginalBackup("OS", "Home").getOrThrow()
+        f.overlay = session.original
+        assertTrue(f.install().isFailure)
+        assertEquals(0, f.removals)
+    }
+
+    @Test fun defaultThemeRollbackRemovesOnlyVerifiedNewOverlay() {
+        val f = defaults()
+        f.corruptMode = true
+        assertEquals(RollbackOutcome.RESTORED, (f.install().exceptionOrNull() as ThemeRollbackException).outcome)
+        assertNull(f.overlay)
+        assertEquals(1, f.removals)
+    }
+
+    @Test fun rebaseToDefaultPreservesPreviousBackup() {
+        val f = defaults()
+        val previous = f.manager().ensureOriginalBackup("OS", "Home").getOrThrow()
+        val fresh = f.manager().rebaseToCurrentTheme("OS", "Home").getOrThrow()
+        assertTrue(fresh.originallyAbsent && fresh.backup != previous.backup && previous.backup.exists())
+        assertNull(f.overlay)
+    }
+
     private data class Fixture(val fake: FakeRoot, val store: MemoryStore, val manager: ThemeBackupManager, val session: ThemeSession, val patched: File)
-    private fun fixture(name: String): Fixture {
+    private fun fixture(name: String, invalidate: () -> Unit = {}): Fixture {
         val dir = Files.createTempDirectory(name).toFile(); val source = archive(File(dir, "source.zip"), "base"); val patched = archive(File(dir, "patched.zip"), "patched")
-        val fake = FakeRoot(source); val store = MemoryStore(); val manager = ThemeBackupManager(dir, fake, store)
+        val fake = FakeRoot(source); val store = MemoryStore(); val manager = ThemeBackupManager(dir, fake, store, invalidate)
         return Fixture(fake, store, manager, manager.ensureOriginalBackup("OS", "Launcher").getOrThrow(), patched)
     }
     private fun archive(file: File, marker: String): File = ZipOutputStream(file.outputStream()).use { out ->
@@ -154,6 +285,6 @@ class ThemeBackupManagerTest {
             return if (atomicResults.isEmpty()) RootOperation(true) else atomicResults.removeAt(0)
         }
         override fun refreshIconCache() = RootOperation(true)
-        override fun forceStopLauncher() = RootOperation(true)
+        override fun restartLauncher() = RootOperation(true)
     }
 }

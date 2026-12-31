@@ -8,14 +8,37 @@ android {
     namespace = "com.wikiglobal.iconconverter"
     compileSdk = 35
 
+    val releaseStoreFile = System.getenv("XIAOMI_ICON_RELEASE_STORE_FILE")
+    val releaseStorePassword = System.getenv("XIAOMI_ICON_RELEASE_STORE_PASSWORD")
+    val releaseKeyAlias = System.getenv("XIAOMI_ICON_RELEASE_KEY_ALIAS")
+    val releaseKeyPassword = System.getenv("XIAOMI_ICON_RELEASE_KEY_PASSWORD")
+
+    signingConfigs {
+        create("release") {
+            if (releaseStoreFile != null && releaseStorePassword != null && releaseKeyAlias != null && releaseKeyPassword != null) {
+                storeFile = file(releaseStoreFile)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     defaultConfig {
         applicationId = "com.wikiglobal.iconconverter"
         minSdk = 26
         targetSdk = 35
-        versionCode = 16
-        versionName = "0.4.0"
+        versionCode = 22
+        versionName = "1.0.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
+
+    buildTypes {
+        release {
+            signingConfig = signingConfigs.getByName("release")
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -28,7 +51,6 @@ android {
 dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
-    implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.androidx.lifecycle.process)
     implementation(libs.androidx.activity.compose)
     implementation(platform(libs.androidx.compose.bom))
