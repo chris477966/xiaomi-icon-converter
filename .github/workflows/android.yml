@@ -1,0 +1,33 @@
+name: Android baseline
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - run: sdkmanager "platforms;android-35" "build-tools;35.0.0" "build-tools;34.0.0"
+      - run: ./gradlew clean test assembleDebug
+      - name: Verify APK and bundled provider
+        run: |
+          export ANDROID_SDK_ROOT="$ANDROID_HOME"
+          sh scripts/verify-lawnicons-provider.sh
+          scripts/verify-apk.sh app/build/outputs/apk/debug/app-debug.apk | tee apk-verification.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: debug-and-reports
+          path: |
+            app/build/reports/tests/
+            app/build/test-results/**/*.xml
+            app/build/outputs/apk/debug/*.apk
+            apk-verification.txt

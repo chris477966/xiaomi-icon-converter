@@ -71,6 +71,9 @@ fun IconConverterScreen(
     onGenerate: () -> Unit,
     onCheckHyperOs: () -> Unit,
     onExportReport: () -> Unit,
+    onAutoAdaptEnabled: (Boolean) -> Unit,
+    onExportAutoAdaptReport: () -> Unit,
+    onToolsVisible: () -> Unit,
     onExportRouteReport: () -> Unit,
     onExportMaterialReport: () -> Unit,
     onCheckRoot: () -> Unit,
@@ -99,6 +102,7 @@ fun IconConverterScreen(
             state.monet.generated.isNotEmpty()
         )
 
+    LaunchedEffect(tools) { if (tools) onToolsVisible() }
     LaunchedEffect(state.message) {
         state.message?.let { snackbar.showSnackbar(it) }
     }
@@ -138,6 +142,8 @@ fun IconConverterScreen(
                 diagnose = onCheckHyperOs,
                 export = onExportReport,
                 exportRoutes = onExportRouteReport,
+                setAutoAdapt = onAutoAdaptEnabled,
+                exportAutoAdapt = onExportAutoAdaptReport,
             )
         } else {
             Box(Modifier.padding(padding).fillMaxSize()) {
@@ -939,11 +945,26 @@ private fun SystemToolsScreen(
     diagnose: () -> Unit,
     export: () -> Unit,
     exportRoutes: () -> Unit,
+    setAutoAdapt: (Boolean) -> Unit = {},
+    exportAutoAdapt: () -> Unit = {},
 ) = LazyColumn(
     modifier.fillMaxSize(),
     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
     verticalArrangement = Arrangement.spacedBy(18.dp),
 ) {
+    item {
+        Column {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("自动适配新应用 · 仅试运行", Modifier.weight(1f))
+                Switch(state.autoAdaptEnabled, setAutoAdapt)
+            }
+            Text("仅分析安装和更新事件，不修改系统主题。", style = MaterialTheme.typography.bodySmall)
+            with(state.autoAdaptSummary) {
+                Text("最近一次：$packageCount 个应用 · 匹配 $matchedCount 个组件 · 阻止 $blockedCount 个应用")
+                TextButton(exportAutoAdapt, enabled = timestamp > 0) { Text("导出自动适配报告") }
+            }
+        }
+    }
     item {
         val lastApplySuccess = state.lastApplySummary?.let { summary ->
             summary.patchVerified && summary.archiveInstallVerified &&

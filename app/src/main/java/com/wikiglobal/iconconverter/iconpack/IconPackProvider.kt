@@ -83,6 +83,9 @@ class IconPackProvider(private val context: Context) {
         File(root, "${safe(id)}.apk").delete()
     }
 
+    internal fun catalogSignature(id: String): String? =
+        catalogArray().firstOrNull { it.optString("id") == id }?.optString("signature")
+
     fun sourceFile(id: String): File? = catalogArray().firstOrNull { it.optString("id") == id }?.optString("path")?.let(::File)
 
     private fun saveCatalog(pack: IconPack, file: File) {

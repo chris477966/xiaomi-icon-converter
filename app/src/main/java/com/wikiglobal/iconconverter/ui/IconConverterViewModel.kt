@@ -72,6 +72,14 @@ import com.wikiglobal.iconconverter.renderer.IconRenderer
 import com.wikiglobal.iconconverter.renderer.AdaptiveIconPackRenderer
 import com.wikiglobal.iconconverter.hyperos.IconShape
 import com.wikiglobal.iconconverter.repository.InstalledAppsRepository
+import com.wikiglobal.iconconverter.autoadapt.ActiveThemeMode
+import com.wikiglobal.iconconverter.autoadapt.ActiveThemeModeStore
+import com.wikiglobal.iconconverter.autoadapt.AutoAdaptDryRunStore
+import com.wikiglobal.iconconverter.autoadapt.AutoAdaptSettingsStore
+import com.wikiglobal.iconconverter.autoadapt.AutoAdaptSummary
+import com.wikiglobal.iconconverter.autoadapt.WorkManagerAutoAdaptScheduler
+import com.wikiglobal.iconconverter.autoadapt.PendingPackageStore
+import com.wikiglobal.iconconverter.autoadapt.AutoAdaptDisableController
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -145,6 +153,8 @@ data class ConverterUiState(
     val rebaseConfirmationRequired: Boolean = false,
     val monet: MonetUiState = MonetUiState(),
     val lastApplySummary: ThemeApplySummary? = null,
+    val autoAdaptEnabled: Boolean = false,
+    val autoAdaptSummary: AutoAdaptSummary = AutoAdaptSummary(),
     val lastApplyRoutes: List<ThemeRouteDiagnostic> = emptyList(),
     val message: String? = null
 ) {
@@ -171,11 +181,15 @@ class IconConverterViewModel(application: Application) : AndroidViewModel(applic
     private val installedMaterialStore = MaterialInstalledStateStore(application)
     private val previewRefreshMutex = Mutex()
     private val backupManager = ThemeBackupManager(application.filesDir, rootExecutor, FileThemeSessionStore(java.io.File(application.filesDir, "theme-session.txt")))
+    private val activeThemeModeStore = ActiveThemeModeStore(application)
+    private val autoAdaptSettingsStore = AutoAdaptSettingsStore(application)
+    private val autoAdaptDryRunStore = AutoAdaptDryRunStore(application)
     private val _uiState = MutableStateFlow(ConverterUiState())
     val uiState: StateFlow<ConverterUiState> = _uiState.asStateFlow()
 
     init {
         reloadApps()
+        _uiState.value = _uiState.value.copy(autoAdaptEnabled = autoAdaptSettingsStore.enabled(), autoAdaptSummary = autoAdaptDryRunStore.summary())
         viewModelScope.launch {
             SystemMonetChangeNotifier.changes.collect {
                 refreshSystemMonetPreviewIfChanged()
@@ -495,6 +509,7 @@ class IconConverterViewModel(application: Application) : AndroidViewModel(applic
         } }.onSuccess { applied ->
             val monet = _uiState.value.monet
             installedMaterialStore.save(MaterialInstalledState(true, monet.style.colorMode, monet.palette!!.hash(), monet.style.customSeedColor, monet.style.shape, monet.dark, System.currentTimeMillis(), applied.archiveSha, monet.style.followWallpaperMonet, AutoRecolorStatus.IDLE))
+            activeThemeModeStore.set(ActiveThemeMode.MATERIAL_YOU)
             _uiState.value = _uiState.value.copy(themeOperationRunning = false, lastApplySummary = summary("MATERIAL_YOU", applied), lastApplyRoutes = routeDiagnostics(applied), message = applyMessage(applied))
         }
             .onFailure { error -> _uiState.value = _uiState.value.copy(themeOperationRunning = false, message = error.message ?: "Material You 应用失败") }
@@ -648,7 +663,7 @@ class IconConverterViewModel(application: Application) : AndroidViewModel(applic
             check(ThemeApplicationPlanVerifier.verify(patched, plan)) { "PATCH_PLAN_BYTES_VERIFICATION_FAILED" }
             val installed = backupManager.install(patched, pack.packageName, "ICON_PACK", null).getOrThrow()
             AppliedThemeResult(plan, installed.lastInstalledSha256.orEmpty(), if (ThemeApplyCompletion.softRefresh(rootExecutor)) LauncherRefreshStatus.SUCCESS else LauncherRefreshStatus.FAILED)
-        } }.onSuccess { applied -> _uiState.value = _uiState.value.copy(themeOperationRunning = false, lastApplySummary = summary("ICON_PACK", applied), lastApplyRoutes = routeDiagnostics(applied), message = applyMessage(applied)) }
+        } }.onSuccess { applied -> activeThemeModeStore.set(ActiveThemeMode.ICON_PACK); _uiState.value = _uiState.value.copy(themeOperationRunning = false, lastApplySummary = summary("ICON_PACK", applied), lastApplyRoutes = routeDiagnostics(applied), message = applyMessage(applied)) }
             .onFailure { error -> _uiState.value = _uiState.value.copy(themeOperationRunning = false, message = error.message ?: "应用失败；当前主题未被覆盖") }
     }
 
@@ -677,6 +692,7 @@ class IconConverterViewModel(application: Application) : AndroidViewModel(applic
     fun restoreOriginalTheme() = viewModelScope.launch {
         _uiState.value = _uiState.value.copy(themeOperationRunning = true, message = null)
         val result = withContext(Dispatchers.IO) { backupManager.restore() }
+        if (result.isSuccess) activeThemeModeStore.set(ActiveThemeMode.NONE)
         _uiState.value = if (result.isSuccess) _uiState.value.copy(themeOperationRunning = false, message = "原主题已安全恢复") else _uiState.value.copy(themeOperationRunning = false, message = result.exceptionOrNull()?.message ?: "恢复失败")
     }
 
@@ -729,6 +745,15 @@ class IconConverterViewModel(application: Application) : AndroidViewModel(applic
                 } ?: error("无法写入路由报告")
             }
         }.onSuccess { _uiState.value = _uiState.value.copy(message = "最近应用路由已导出") }
+            .onFailure { error -> _uiState.value = _uiState.value.copy(message = error.message ?: "导出失败") }
+    }
+
+    fun setAutoAdaptEnabled(enabled: Boolean) { autoAdaptSettingsStore.setEnabled(enabled); if (!enabled) AutoAdaptDisableController(PendingPackageStore(getApplication()),WorkManagerAutoAdaptScheduler(getApplication())).disable(); _uiState.value = _uiState.value.copy(autoAdaptEnabled = enabled) }
+    fun refreshAutoAdaptSummary() { _uiState.value = _uiState.value.copy(autoAdaptSummary = autoAdaptDryRunStore.summary()) }
+    fun exportAutoAdaptReport(uri: Uri) = viewModelScope.launch {
+        val report = autoAdaptDryRunStore.report() ?: return@launch
+        runCatching { withContext(Dispatchers.IO) { getApplication<Application>().contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { it.write(report) } ?: error("无法写入自动适配报告") } }
+            .onSuccess { _uiState.value = _uiState.value.copy(message = "自动适配报告已导出") }
             .onFailure { error -> _uiState.value = _uiState.value.copy(message = error.message ?: "导出失败") }
     }
 
