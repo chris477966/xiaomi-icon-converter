@@ -3,6 +3,9 @@ package com.wikiglobal.iconconverter.hyperos
 import java.io.File
 import java.time.Instant
 
+// Non-null only when the original value was verified as 0. Old sessions own no setting.
+enum class StockModeChange { APPLYING, ACTIVE, RESTORING }
+
 data class ThemeSession(
     val backup: File,
     val original: ThemeFileMetadata,
@@ -10,7 +13,8 @@ data class ThemeSession(
     val paletteHash: String? = null,
     val hyperOsVersion: String = "UNKNOWN",
     val launcherVersion: String = "UNKNOWN",
-    val originallyAbsent: Boolean = false
+    val originallyAbsent: Boolean = false,
+    val stockModeChange: StockModeChange? = null
 )
 sealed class ThemeOwnershipState {
     data object Unmanaged : ThemeOwnershipState()
@@ -23,9 +27,17 @@ class FileThemeSessionStore(private val file: File) : ThemeSessionStore {
     override fun load(): ThemeSession? = runCatching {
         val values = file.readLines().mapNotNull { line -> line.substringBefore('=').takeIf { '=' in line }?.let { it to line.substringAfter('=') } }.toMap()
         val backup = File(values.getValue("backup")); val original = ThemeFileMetadata(values.getValue("sha"), values.getValue("size").toLong(), values.getValue("uid").toInt(), values.getValue("gid").toInt(), values.getValue("mode"), values.getValue("context"))
-        ThemeSession(backup, original, values["installed"].orEmpty().ifBlank { null }, values["palette"].orEmpty().ifBlank { null }, values["hyperOsVersion"] ?: "UNKNOWN", values["launcherVersion"] ?: "UNKNOWN", values["originallyAbsent"] == "true")
+        ThemeSession(backup, original, values["installed"].orEmpty().ifBlank { null }, values["palette"].orEmpty().ifBlank { null }, values["hyperOsVersion"] ?: "UNKNOWN", values["launcherVersion"] ?: "UNKNOWN", values["originallyAbsent"] == "true",
+            values["stockModeChange"]?.takeIf { it.isNotEmpty() }?.let(StockModeChange::valueOf))
     }.getOrNull()
-    override fun save(session: ThemeSession) { file.parentFile?.mkdirs(); file.writeText("originallyAbsent=${session.originallyAbsent}\nbackup=${session.backup.absolutePath}\nsha=${session.original.sha256}\nsize=${session.original.size}\nuid=${session.original.uid}\ngid=${session.original.gid}\nmode=${session.original.mode}\ncontext=${session.original.selinuxContext}\ninstalled=${session.lastInstalledSha256.orEmpty()}\npalette=${session.paletteHash.orEmpty()}\nhyperOsVersion=${session.hyperOsVersion}\nlauncherVersion=${session.launcherVersion}\n") }
+    override fun save(session: ThemeSession) { file.parentFile?.mkdirs()
+        val temp = File(file.absolutePath + ".tmp")
+        temp.outputStream().use { output ->
+            output.write("stockModeChange=${session.stockModeChange?.name.orEmpty()}\noriginallyAbsent=${session.originallyAbsent}\nbackup=${session.backup.absolutePath}\nsha=${session.original.sha256}\nsize=${session.original.size}\nuid=${session.original.uid}\ngid=${session.original.gid}\nmode=${session.original.mode}\ncontext=${session.original.selinuxContext}\ninstalled=${session.lastInstalledSha256.orEmpty()}\npalette=${session.paletteHash.orEmpty()}\nhyperOsVersion=${session.hyperOsVersion}\nlauncherVersion=${session.launcherVersion}\n".toByteArray())
+            output.fd.sync()
+        }
+        java.nio.file.Files.move(temp.toPath(), file.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+    }
     override fun clear() { if (file.exists()) file.delete() }
 }
 
@@ -79,8 +91,54 @@ class ThemeBackupManager(private val filesDir: File, private val root: ThemeRoot
     fun rebaseToCurrentTheme(hyperOsVersion: String, launcherVersion: String): Result<ThemeSession> =
         runCatching { createBaseline(hyperOsVersion, launcherVersion) }
 
-    fun install(patched: File, iconPack: String, mode: String, paletteHash: String?, hyperOsVersion: String = "UNKNOWN", launcherVersion: String = "UNKNOWN"): Result<ThemeSession> = runCatching {
+    /** Explicit UI apply only. Background recoloring must never acquire a global setting. */
+    fun applyAndRestart(patched: File, iconPack: String, mode: String, paletteHash: String?): Pair<ThemeSession, Boolean> {
+        val before = store.load() ?: ensureOriginalBackup("UNKNOWN", "UNKNOWN").getOrThrow()
+        val acquire = before.originallyAbsent && before.stockModeChange == null && root.iconMode() == IconMode.STOCK
+        val result = install(patched, iconPack, mode, paletteHash, foreground = true)
+        var installed = result.getOrThrow()
+        if (acquire) {
+            val pending = installed.copy(stockModeChange = StockModeChange.APPLYING)
+            try {
+                store.save(pending)
+                check(root.changeIconMode(true, requireNotNull(installed.lastInstalledSha256))) { "系统图标状态写入未通过校验" }
+                installed = pending.copy(stockModeChange = StockModeChange.ACTIVE)
+                store.save(installed)
+            } catch (failure: Exception) {
+                abortApply(failure)
+            }
+        }
+        val restarted = ThemeApplyCompletion.restartAfterSuccess(root, result)
+        if (installed.stockModeChange != null && (!restarted || root.iconMode() != IconMode.CUSTOM)) {
+            abortApply(IllegalStateException("桌面重启或图标状态校验失败"))
+        }
+        return installed to restarted
+    }
+
+    private fun abortApply(failure: Exception): Nothing {
+        invalidateApplied()
+        val rollback = restore()
+        if (rollback.isFailure) throw ThemeRollbackException(RollbackOutcome.UNKNOWN,
+            "${failure.message}，回退未确认：${rollback.exceptionOrNull()?.message}", failure)
+        throw ThemeRollbackException(RollbackOutcome.RESTORED, "${failure.message}，已恢复原主题和图标状态", failure)
+    }
+
+    private fun releaseStockMode(session: ThemeSession, sha: String) {
+        val phase = session.stockModeChange ?: return
+        val current = root.iconMode()
+        if (phase != StockModeChange.ACTIVE && current == IconMode.STOCK) return
+        check(current == IconMode.CUSTOM) { "系统图标状态已变化或无法读取，已停止恢复" }
+        store.save(session.copy(stockModeChange = StockModeChange.RESTORING))
+        check(root.changeIconMode(false, sha) && root.iconMode() == IconMode.STOCK) { "无法确认原图标状态已恢复" }
+    }
+
+    fun install(patched: File, iconPack: String, mode: String, paletteHash: String?, hyperOsVersion: String = "UNKNOWN", launcherVersion: String = "UNKNOWN", foreground: Boolean = false): Result<ThemeSession> = runCatching {
         val session = store.load() ?: ensureOriginalBackup(hyperOsVersion, launcherVersion).getOrThrow()
+        if (session.stockModeChange != null) {
+            check(session.stockModeChange == StockModeChange.ACTIVE && root.iconMode() == IconMode.CUSTOM) {
+                "系统图标状态已变化或操作未完成，请检查后恢复主题"
+            }
+        }
         check(ownershipState() !is ThemeOwnershipState.ExternalChanged) {
             "当前系统主题已在本工具之外发生变化。为避免覆盖新主题，已停止应用。"
         }
@@ -95,6 +153,12 @@ class ThemeBackupManager(private val filesDir: File, private val root: ThemeRoot
         val installed = root.inspect(SuThemeRootExecutor.ACTIVE_ICONS)
         val diff = ThemeMetadataVerifier.compare(patchedSha, session.original, installed)
         if (diff.allMatch && (result.success || result.targetMayHaveChanged || !session.originallyAbsent)) return@runCatching session.copy(lastInstalledSha256 = patchedSha, paletteHash = paletteHash).also(store::save)
+        if (!foreground && session.stockModeChange != null && (result.success || result.targetMayHaveChanged)) {
+            // Leave recovery to explicit foreground restore. Never write Settings from a worker.
+            if (installed?.sha256 == patchedSha) store.save(session.copy(lastInstalledSha256 = patchedSha))
+            invalidateApplied()
+            throw ThemeRollbackException(RollbackOutcome.UNKNOWN, "后台更新校验失败，请在设置中检查并恢复主题")
+        }
         if (result.success || result.targetMayHaveChanged) rollbackAfterInstallFailure(session, diff.copy(expected = diff.expected.copy(sha256 = patchedSha)), result.failure)
         error("${result.failure?.name ?: "ROOT_INSTALL_FAIL"}: ${result.message}")
     }
@@ -114,6 +178,12 @@ class ThemeBackupManager(private val filesDir: File, private val root: ThemeRoot
 
     private fun rollbackOriginal(session: ThemeSession, diff: ThemeMetadataDiff, rootFailure: RootOperationFailure?): Nothing {
         if (session.originallyAbsent) {
+            if (session.stockModeChange != null) {
+                check(root.inspect(SuThemeRootExecutor.ACTIVE_ICONS)?.sha256 == diff.expected.sha256)
+                val failed = session.copy(lastInstalledSha256 = diff.expected.sha256)
+                store.save(failed)
+                releaseStockMode(failed, diff.expected.sha256)
+            }
             check(root.removeOverlay(diff.expected.sha256)) { "无法确认默认主题已恢复" }
             store.clear()
             throw ThemeRollbackException(RollbackOutcome.RESTORED, "ROLLBACK_SUCCEEDED: 已恢复系统默认图标")
@@ -135,6 +205,7 @@ class ThemeBackupManager(private val filesDir: File, private val root: ThemeRoot
         val current = root.inspect(SuThemeRootExecutor.ACTIVE_ICONS) ?: error("Cannot inspect current theme")
         check(current.sha256 == session.lastInstalledSha256) { "系统图标主题已在本工具之外发生变化。为避免覆盖当前主题，自动恢复已停止。" }
         if (session.originallyAbsent) {
+            releaseStockMode(session, current.sha256)
             check(root.removeOverlay(current.sha256)) { "主题已变化，未移除图标覆盖" }
             store.clear()
             return@runCatching

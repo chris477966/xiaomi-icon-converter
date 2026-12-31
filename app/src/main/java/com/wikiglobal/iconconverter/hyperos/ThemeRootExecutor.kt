@@ -48,6 +48,8 @@ data class RootOperation(
 )
 
 interface ThemeRootExecutor {
+    fun iconMode(): IconMode = IconMode.UNSUPPORTED
+    fun changeIconMode(custom: Boolean, expectedSha: String): Boolean = false
     fun isRootAvailable(): Boolean
     fun inspect(path: String): ThemeFileMetadata?
     fun copySystemFileTo(source: String, destination: File): RootOperation
@@ -64,6 +66,9 @@ interface ThemeRootExecutor {
 
 /** Real root executor. It never runs on creation: callers must invoke it after a user action. */
 class SuThemeRootExecutor : ThemeRootExecutor {
+    override fun iconMode() = IconMode.parse(run(K90IconMode.read))
+    override fun changeIconMode(custom: Boolean, expectedSha: String): Boolean =
+        IconMode.parse(run(K90IconMode.change(custom, expectedSha))) == (if (custom) IconMode.CUSTOM else IconMode.STOCK)
     override fun isRootAvailable(): Boolean = run("id").success
     override fun inspect(path: String): ThemeFileMetadata? {
         val result = run("sha256sum ${q(path)}; stat -c '%s %u %g %a' ${q(path)}; ls -Zd ${q(path)}")

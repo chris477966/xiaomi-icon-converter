@@ -169,9 +169,23 @@ class ThemeBackupManagerTest {
         var readable = true
         var corruptMode = false
         var removals = 0
+        var state = IconMode.UNSUPPORTED
+        var writes = 0
+        var failWrite = false
+        var failRestart = false
+        fun applyIcons() = manager().applyAndRestart(patched, "pack", "ICON_PACK", null)
         val root = object : ThemeRootExecutor {
             override fun isRootAvailable() = true
             override fun inspect(path: String) = overlay
+            override fun iconMode() = state
+            override fun changeIconMode(custom: Boolean, expectedSha: String): Boolean {
+                assertEquals(expectedSha, overlay?.sha256)
+                assertEquals(if (custom) StockModeChange.APPLYING else StockModeChange.RESTORING,
+                    store.load()?.stockModeChange)
+                writes++
+                state = if (custom) IconMode.CUSTOM else IconMode.STOCK
+                return !failWrite
+            }
             override fun overlayAbsent() = readable && overlay == null
             override fun defaultOverlayMetadata() = ThemeFileMetadata(HyperOs3ThemePatcher.sha256(stock),
                 stock.length(), 6101, 6101, "644", "u:object_r:theme_data_file:s0")
@@ -193,15 +207,116 @@ class ThemeBackupManagerTest {
                 return true
             }
             override fun atomicInstall(localArchive: File, target: String, original: ThemeFileMetadata) =
-                error("must never install stock as an override")
+                createOverlay(localArchive.also { check(it != stock && overlay != null); overlay = null }, original)
             override fun refreshIconCache() = error("unexpected refresh")
-            override fun restartLauncher() = error("unexpected restart")
+            override fun restartLauncher() = RootOperation(!failRestart)
         }
         fun manager() = ThemeBackupManager(dir, root, store)
         fun install() = manager().install(patched, "pack", "ICON_PACK", null)
     }
 
     private fun defaults() = DefaultFixture().also { archive(it.stock, "stock"); archive(it.patched, "custom") }
+
+    @Test fun iconModeReadDistinguishesUnavailableFromMissing() {
+        assertEquals(IconMode.UNREADABLE, IconMode.parse(RootOperation(false, "null")))
+        assertEquals(IconMode.MISSING, IconMode.parse(RootOperation(true, "null")))
+        assertEquals(IconMode.OTHER, IconMode.parse(RootOperation(true, "2")))
+        assertEquals(IconMode.STOCK, IconMode.parse(RootOperation(true, "0")))
+        assertEquals(IconMode.CUSTOM, IconMode.parse(RootOperation(true, "1")))
+    }
+
+    @Test fun reapplyKeepsOriginalSettingAcrossReopen() {
+        val f = defaults()
+        f.state = IconMode.STOCK
+        f.applyIcons()
+        assertEquals(IconMode.CUSTOM, f.state)
+        archive(f.patched, "changed")
+        f.manager().applyAndRestart(f.patched, "system-monet", "MATERIAL_YOU", "palette")
+        assertEquals(1, f.writes)
+        f.manager().restore().getOrThrow()
+        assertEquals(IconMode.STOCK, f.state)
+        assertEquals(2, f.writes)
+        assertNull(f.overlay)
+        assertNull(f.store.load())
+    }
+
+    @Test fun neverWritesUnverifiedOrAlreadyCustomState() {
+        for (mode in IconMode.entries.filterNot { it == IconMode.STOCK }) {
+            val f = defaults()
+            f.state = mode
+            f.applyIcons()
+            f.manager().restore().getOrThrow()
+            assertEquals(0, f.writes)
+            assertEquals(mode, f.state)
+        }
+    }
+
+    @Test fun backgroundInstallDoesNotAcquireMode() {
+        val f = defaults()
+        f.state = IconMode.STOCK
+        f.install().getOrThrow()
+        assertEquals(0, f.writes)
+    }
+
+    @Test fun failedBackgroundUpdateNeverReleasesGlobalSetting() {
+        val f = defaults()
+        f.state = IconMode.STOCK
+        f.applyIcons()
+        archive(f.patched, "recolor")
+        f.corruptMode = true
+        assertTrue(f.install().isFailure)
+        assertEquals(1, f.writes)
+        assertEquals(IconMode.CUSTOM, f.state)
+        f.manager().restore().getOrThrow()
+        assertEquals(IconMode.STOCK, f.state)
+    }
+
+    @Test fun interruptedWriteCanBeRestoredFromDisk() {
+        for (observed in listOf(IconMode.STOCK, IconMode.CUSTOM)) {
+            val f = defaults()
+            f.store.save(f.install().getOrThrow().copy(stockModeChange = StockModeChange.APPLYING))
+            f.state = observed
+            f.manager().restore().getOrThrow()
+            assertEquals(IconMode.STOCK, f.state)
+            assertNull(f.overlay)
+        }
+    }
+
+    @Test fun externalStateOrArchiveStopsRestoreAndReapply() {
+        for (archiveChanged in listOf(true, false)) {
+            val f = defaults()
+            f.state = IconMode.STOCK
+            f.applyIcons()
+            if (archiveChanged) f.overlay = f.overlay!!.copy(sha256 = "other") else f.state = IconMode.STOCK
+            assertTrue(f.manager().restore().isFailure)
+            assertTrue(runCatching { f.applyIcons() }.isFailure)
+            assertEquals(1, f.writes)
+            assertEquals(0, f.removals)
+        }
+    }
+
+    @Test fun launcherFailureRestoresBoth() {
+        val f = defaults()
+        f.state = IconMode.STOCK
+        f.failRestart = true
+        val error = runCatching { f.applyIcons() }.exceptionOrNull() as ThemeRollbackException
+        assertEquals(RollbackOutcome.RESTORED, error.outcome)
+        assertEquals(IconMode.STOCK, f.state)
+        assertNull(f.overlay)
+    }
+
+    @Test fun failedReadbackRetainsRecoveryRecordUntilRetry() {
+        val f = defaults()
+        f.state = IconMode.STOCK
+        f.failWrite = true
+        val error = runCatching { f.applyIcons() }.exceptionOrNull() as ThemeRollbackException
+        assertEquals(RollbackOutcome.UNKNOWN, error.outcome)
+        assertEquals(StockModeChange.RESTORING, f.store.load()?.stockModeChange)
+        f.failWrite = false
+        f.manager().restore().getOrThrow()
+        assertNull(f.overlay)
+        assertEquals(IconMode.STOCK, f.state)
+    }
 
     @Test fun defaultThemeRestoresAbsenceAcrossReopen() {
         val f = defaults()
