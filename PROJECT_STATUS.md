@@ -11,6 +11,8 @@
 
 ## 本机候选记录
 
-clean test assembleDebug 在 2 分 55 秒内完成，75 个任务全部执行。verify-apk.sh 和 apksigner 均通过。APK 为 app/build/outputs/apk/debug/app-debug.apk，26,330,780 字节，SHA-256 为 4d956110acd9895d831d9f7c9a34d729e18fed0ccb6f2ed8d913193fdbf3b71c。
+clean test assembleDebug 在 1 分 7 秒内完成，75 个任务全部执行。verify-apk.sh 和 apksigner 均通过。APK 为 app/build/outputs/apk/debug/app-debug.apk，26,330,780 字节，SHA-256 为 2261321805adbc50056120a702485ffbf88566d6419c7e9f0eda70d257c06fe9。
 
 Android Debug v2 证书 SHA-256 为 e31fa4a6f441c7c8f4441b4b8bd2db1f6c42e91f5bdb404462d38bb3df2fc230，与下载的 v1.0 一致。Pixel 8 Pro API 34 临时模拟器安装 21 后使用 adb install -r 升级到 22，冷启动返回 ok，主界面与两模式底栏可见。未预置用户数据。CI 生成独立 Debug 密钥，不能用其产物替代本机升级包。
+
+API 34 模拟器前台实测通过。修正前清单接收器未产出报告。修正后从设置开启，安装及覆盖安装 Lawnicons 2.18.0，分别记录 NEW_INSTALL、REPLACED。两次 Worker 均 SUCCESS，均因 NO_ACTIVE_APPLIED_MODE 阻止，拟替换条目为 0。关闭后队列为空。此结果不覆盖系统后台或已有受管主题下的真实行为。

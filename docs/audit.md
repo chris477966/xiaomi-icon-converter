@@ -20,3 +20,7 @@
 |HyperOS / Root / Monet|必须保留、尚需验证|未改 v1.0 实现。FileThemeSessionStore.load 只读，审计仅使用 sha256 和路由解析，不调用应用、恢复、刷新或 su。授权真机验收另列|
 
 复查范围可执行 git diff v1.0 HEAD -- app 和 git diff e1990d5 HEAD -- app。测试中的依赖扫描只查直接引用，实际设备副作用需另测。
+
+## API 34 事件复测
+
+首次模拟器试运行通过 UI 打开，确认 SharedPreferences 的 enabled 为 true。安装内置 Lawnicons 后等待 18 秒，只有设置文件，无队列与结果。覆盖安装后仍未观察到报告。不能仅凭此判断所有设备的行为。为修复可见期间的事件缺失，MainActivity.onStart 通过 ContextCompat 以 RECEIVER_NOT_EXPORTED 注册同一处理器，在 onStop 注销。沿用原 action、scheme、开关、去重和 Worker。未引入常驻服务、轮询或额外权限。进程退出或退至后台后仅依赖原清单接收器。
