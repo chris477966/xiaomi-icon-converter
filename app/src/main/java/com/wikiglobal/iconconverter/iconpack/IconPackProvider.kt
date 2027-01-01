@@ -18,51 +18,75 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** Storage and resource loading boundary for icon packs. UI and matching do not know APK paths. */
-class IconPackProvider(private val context: Context) {
-    private val parser = IconPackParser(context)
+class IconPackProvider(private val context: Context,
+    private val parse: (File) -> IconPack = IconPackParser(context)::parseApk
+) {
     private val root = File(context.filesDir, "icon-packs")
     private val catalog = context.getSharedPreferences("icon-pack-catalog", Context.MODE_PRIVATE)
     private val loaded = LinkedHashMap<String, IconPack>()
     private val catalogCache = LinkedHashMap<String, JSONObject>()
     private var catalogLoaded = false
 
-    fun import(uri: Uri): IconPack {
+    private val failures = linkedMapOf<String, String>()
+    val issues get() = failures.map { (id, reason) -> "$id · $reason" }
+
+    @Synchronized fun import(uri: Uri): IconPack {
         root.mkdirs()
         val temp = File(root, "import-${System.nanoTime()}.tmp")
-        context.contentResolver.openInputStream(uri)?.use { input -> FileOutputStream(temp).use { output -> input.copyTo(output); output.fd.sync() } }
-            ?: error("无法读取所选图标包")
-        val parsed = runCatching { parser.parseApk(temp) }.getOrElse { temp.delete(); throw it }
-        val destination = File(root, "${safe(parsed.packageName)}.apk")
-        if (!temp.renameTo(destination)) {
-            FileInputStream(temp).use { input -> FileOutputStream(destination).use { output -> input.copyTo(output); output.fd.sync() } }
-            temp.delete()
-        }
-        val stable = parser.parseApk(destination)
-        loaded[stable.id] = stable
-        saveCatalog(stable, destination)
-        setActiveId(stable.id)
-        return stable
+        try {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(temp).use { output -> input.copyTo(output); output.fd.sync() }
+            } ?: error("无法读取所选图标包")
+            val parsed = parse(temp)
+            check(parsed.entries.isNotEmpty()) { "未找到可用资源" }
+            val previous = sourceFile(parsed.id)
+            val destination = File(root, "${safe(parsed.packageName)}-${java.util.UUID.randomUUID()}.apk")
+            check(temp.renameTo(destination)) { "无法保存图标包" }
+            val stable = try {
+                parse(destination).also {
+                    check(it.id == parsed.id && it.entries.size == parsed.entries.size)
+                    saveCatalog(it, destination)
+                }
+            } catch (failure: Exception) {
+                destination.delete()
+                throw failure
+            }
+            loaded[stable.id] = stable
+            failures.remove(stable.id)
+            setActiveId(stable.id)
+            if (previous?.parentFile == root) previous.delete()
+            return stable
+        } finally { temp.delete() }
     }
 
-    fun loadPersisted(): List<IconPack> {
+    @Synchronized fun loadPersisted(): List<IconPack> {
         val result = mutableListOf<IconPack>()
         val packs = catalogArray()
-        if (packs.isEmpty()) return emptyList()
-        runCatching {
-            for (item in packs) {
+        loaded.clear()
+        failures.clear()
+        if (!catalogLoaded) failures["图标包目录"] = "索引损坏"
+        for (item in packs) {
+            val id = item.optString("id")
+            try {
                 val file = File(item.getString("path"))
-                if (!file.isFile) continue
-                val parsed = parser.parseApk(file)
-                val signature = sha256(file)
-                val pack = if (signature == item.optString("signature") && item.optInt("indexVersion") == 2 && item.has("entries")) {
-                    val entries = readEntries(item.getJSONArray("entries"), parsed.id)
-                    parsed.copy(entries = entries, diagnostics = parsed.diagnostics.copy(entryCount = entries.size, resolvedResourceCount = entries.size))
-                } else {
-                    saveCatalog(parsed, file)
-                    parsed
+                if (!file.isFile) {
+                    failures[id] = "文件缺失"
+                    continue
                 }
-                loaded[pack.id] = pack
-                result += pack
+                val parsed = parse(file)
+                if (parsed.id != id || parsed.entries.isEmpty()) {
+                    failures[id] = "包名不匹配或格式不支持"
+                    continue
+                }
+                val cached = runCatching {
+                    if (sha256(file) != item.optString("signature") || item.optInt("indexVersion") != 2) return@runCatching null
+                    readEntries(item.getJSONArray("entries"), id).takeIf { it == parsed.entries }
+                }.getOrNull()
+                if (cached == null) runCatching { saveCatalog(parsed, file) }.onFailure { failures[id] = "索引更新失败，当前使用 APK 解析结果" }
+                loaded[id] = parsed
+                result += parsed
+            } catch (failure: Exception) {
+                failures[id] = "读取失败（${failure.javaClass.simpleName}）"
             }
         }
         return result
@@ -72,7 +96,9 @@ class IconPackProvider(private val context: Context) {
     fun activeId(): String? = catalog.getString("activeId", null)
     fun setActiveId(id: String) { if (loaded.containsKey(id) || catalogArray().any { it.optString("id") == id }) catalog.edit().putString("activeId", id).apply() }
 
-    fun delete(id: String) {
+    @Synchronized fun delete(id: String) {
+        val previous = sourceFile(id)
+        check(catalogLoaded) { "目录损坏，已停止删除" }
         val array = catalogArray().filterNot { it.optString("id") == id }
         catalogCache.clear()
         array.forEach { catalogCache[it.optString("id")] = it }
@@ -80,7 +106,7 @@ class IconPackProvider(private val context: Context) {
         catalog.edit().putString("packs", JSONArray(array).toString()).apply()
         loaded.remove(id)
         if (activeId() == id) catalog.edit().remove("activeId").apply()
-        File(root, "${safe(id)}.apk").delete()
+        if (previous?.parentFile == root) previous.delete()
     }
 
     internal fun catalogSignature(id: String): String? =
@@ -103,11 +129,16 @@ class IconPackProvider(private val context: Context) {
                 put("searchableKeywords", JSONArray(entry.searchableKeywords.toList()))
             } }))
         }
+        check(catalogLoaded) { "目录损坏，已停止写入" }
         next += record
+        val old = catalog.getString("packs", null)
+        if (!catalog.edit().putString("packs", JSONArray(next).toString()).commit()) {
+            catalog.edit().putString("packs", old).commit()
+            error("目录写入失败")
+        }
         catalogCache.clear()
         next.forEach { catalogCache[it.optString("id")] = it }
         catalogLoaded = true
-        catalog.edit().putString("packs", JSONArray(next).toString()).apply()
     }
 
     private fun readEntries(array: JSONArray, fallbackPackId: String): List<IconEntry> = (0 until array.length()).mapNotNull { index ->
@@ -129,7 +160,7 @@ class IconPackProvider(private val context: Context) {
             catalogCache.clear()
             val array = JSONArray(catalog.getString("packs", "[]"))
             for (index in 0 until array.length()) {
-                val item = array.getJSONObject(index)
+                val item = array.optJSONObject(index) ?: continue
                 catalogCache[item.optString("id")] = item
             }
             catalogLoaded = true

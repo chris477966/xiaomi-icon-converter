@@ -256,6 +256,71 @@ class ThemeBackupManagerTest {
         assertNull(f.overlay)
     }
 
+    @Test fun damagedJournalCannotBecomeNewBaseline() {
+        val f = defaults()
+        f.manager().ensureOriginalBackup("OS", "Home").getOrThrow()
+        File(f.dir, "session").appendText("installed=forged")
+        assertTrue(f.store.damaged())
+        assertTrue(f.manager().recoveryNotice() != null)
+        assertTrue(f.install().isFailure)
+        assertTrue(f.manager().rebaseToCurrentTheme("OS", "Home").isFailure)
+        assertNull(f.overlay)
+    }
+
+    @Test fun lostFinalRecordRecoversOnlyThePublishedOverlay() {
+        val f = defaults()
+        val before = f.manager().ensureOriginalBackup("OS", "Home").getOrThrow()
+        val failing = object : ThemeSessionStore by f.store {
+            override fun save(session: ThemeSession) {
+                if (session.lastInstalledSha256 != null) error("disk full")
+                f.store.save(session)
+            }
+        }
+        assertTrue(ThemeBackupManager(f.dir, f.root, failing).install(f.patched, "p", "m", null).isFailure)
+        assertEquals(f.overlay?.sha256, f.store.load()?.pendingSha)
+        assertTrue(f.manager().recoveryNotice() != null)
+        assertTrue(f.install().isFailure)
+        assertEquals(0, f.removals)
+        f.manager().restore().getOrThrow()
+        assertEquals(1, f.removals)
+        assertTrue(before.backup.exists())
+    }
+
+    @Test fun interruptedRestoreRecognizesAbsenceWithoutSecondUnlink() {
+        val f = defaults()
+        val installed = f.install().getOrThrow()
+        f.store.save(installed.copy(transactionId = "test", restoring = true))
+        f.overlay = null
+        f.manager().restore().getOrThrow()
+        assertEquals(0, f.removals)
+        assertNull(f.store.load())
+    }
+
+    @Test fun interruptedApplyNeverReplacesThirdPartyArchive() {
+        val f = fixture("external-change")
+        f.store.save(f.session.copy(transactionId = "test", pendingSha = HyperOs3ThemePatcher.sha256(f.patched)))
+        f.fake.replace(byteArrayOf(4, 5))
+        assertTrue(f.manager.restore().isFailure)
+        assertEquals(0, f.fake.atomicWrites)
+        assertTrue(f.session.backup.isFile)
+    }
+
+    @Test fun interruptedArchiveApplyCanBeRestoredAfterReopen() {
+        val f = fixture("archive-commit")
+        f.store.save(f.session.copy(transactionId = "test", pendingSha = HyperOs3ThemePatcher.sha256(f.patched)))
+        f.fake.replace(f.patched.readBytes())
+        f.manager.restore().getOrThrow()
+        assertEquals(f.session.original.sha256, f.fake.currentSha)
+        assertEquals(1, f.fake.atomicWrites)
+    }
+
+    @Test fun stageGuardRefusesDifferentArchive() {
+        val f = fixture("stage-race")
+        f.fake.replace(byteArrayOf(42))
+        assertTrue(!f.fake.replaceOwned(f.patched, f.session.original, f.session.original.sha256).success)
+        assertEquals(0, f.fake.atomicWrites)
+    }
+
     private data class Fixture(val fake: FakeRoot, val store: MemoryStore, val manager: ThemeBackupManager, val session: ThemeSession, val patched: File)
     private fun fixture(name: String, invalidate: () -> Unit = {}): Fixture {
         val dir = Files.createTempDirectory(name).toFile(); val source = archive(File(dir, "source.zip"), "base"); val patched = archive(File(dir, "patched.zip"), "patched")

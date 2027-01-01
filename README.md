@@ -4,7 +4,7 @@ Xiaomi Icon Converter 是一款面向 HyperOS 的图标转换与主题辅助工�
 
 当前发布版本为 **v1.0.1**（`versionName 1.0.1`，`versionCode 22`）。
 
-**升级提醒**：v1.0.1 与 v1.0 签名不同，无法覆盖安装。请先在旧版恢复原主题并备份图标包和配置，确认恢复成功后再卸载。卸载会清除本地主题备份及应用数据。
+**安装提醒**　v1.0.1 与 v1.0 签名不同，无法覆盖安装。稳定性候选按全新安装验收，不提供旧配置迁移。已有安装请先确认原主题可恢复，切勿为绕过签名检查直接清除数据。详见[发布检查](RELEASE.md)。
 
 [下载 v1.0.1 APK](https://github.com/chris477966/xiaomi-icon-converter/releases/tag/v1.0.1)
 

@@ -58,6 +58,10 @@ interface ThemeRootExecutor {
     fun createOverlay(localArchive: File, metadata: ThemeFileMetadata): RootOperation =
         RootOperation(false, "Default overlay unsupported")
     fun removeOverlay(expectedSha: String): Boolean = false
+    fun replaceOwned(localArchive: File, original: ThemeFileMetadata, expectedSha: String): RootOperation {
+        if (inspect(SuThemeRootExecutor.ACTIVE_ICONS)?.sha256 != expectedSha) return RootOperation(false, "主题已变化")
+        return atomicInstall(localArchive, SuThemeRootExecutor.ACTIVE_ICONS, original)
+    }
     fun refreshIconCache(): RootOperation
     fun restartLauncher(): RootOperation
 }
@@ -107,7 +111,10 @@ class SuThemeRootExecutor : ThemeRootExecutor {
     override fun atomicInstall(localArchive: File, target: String, original: ThemeFileMetadata) =
         installArchive(localArchive, target, original, false)
 
-    private fun installArchive(localArchive: File, target: String, original: ThemeFileMetadata, createOnly: Boolean): RootOperation {
+    override fun replaceOwned(localArchive: File, original: ThemeFileMetadata, expectedSha: String) =
+        installArchive(localArchive, ACTIVE_ICONS, original, false, expectedSha)
+
+    private fun installArchive(localArchive: File, target: String, original: ThemeFileMetadata, createOnly: Boolean, expectedCurrent: String = original.sha256): RootOperation {
         require(target == ACTIVE_ICONS) { "Only the active icons archive may be changed" }
         val staged = "/data/system/theme/.xiaomi_icon_converter_icons.new"
         val expectedSha = HyperOs3ThemePatcher.sha256(localArchive)
@@ -116,7 +123,10 @@ class SuThemeRootExecutor : ThemeRootExecutor {
         val publish = if (createOnly) {
             // A hard link fails if another theme appeared during staging.
             "ln $staged $targetPath && unlink $staged"
-        } else "mv $staged $targetPath"
+        } else {
+            require(expectedCurrent.matches(Regex("[a-f0-9]{64}")))
+            "test -f $targetPath && test ! -L $targetPath && sha256sum $targetPath | grep -q '^$expectedCurrent ' && mv $staged $targetPath"
+        }
         val command = """
             cat ${q(localArchive.absolutePath)} > $staged || { echo ROOT_FAILURE:COPY_FAIL; exit 1; }
             test "${'$'}(sha256sum $staged | awk '{print ${'$'}1}')" = "$expectedSha" || { echo ROOT_FAILURE:STAGED_SHA_FAIL; exit 1; }

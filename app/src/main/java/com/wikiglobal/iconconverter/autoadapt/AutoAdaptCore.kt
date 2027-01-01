@@ -217,6 +217,12 @@ internal val queueLock = Any()
 class PendingPackageStore(context: Context) : PendingPackageEvents {
     private val prefs = context.getSharedPreferences("auto-adapt-pending", Context.MODE_PRIVATE)
 
+    fun observePending(refresh: () -> Unit): () -> Unit {
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> refresh() }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        return { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+
     override fun snapshot(): List<PendingPackageEvent> =
         prefs.all
             .mapNotNull { (pkg, value) ->

@@ -1,6 +1,9 @@
 package com.wikiglobal.iconconverter.autoadapt
 
 import android.content.Context
+import com.wikiglobal.iconconverter.model.IconPack
+import com.wikiglobal.iconconverter.model.IconEffects
+import com.wikiglobal.iconconverter.model.IconEntry
 import android.graphics.drawable.ColorDrawable
 import com.wikiglobal.iconconverter.model.AppIconAssignment
 import com.wikiglobal.iconconverter.model.IconAssignmentType
@@ -32,6 +35,28 @@ import java.nio.file.StandardCopyOption
 @Config(sdk = [34])
 class AutoAdaptStorageTest {
     private lateinit var context: Context
+
+    @Test fun brokenPackDoesNotHideHealthyPacksOrChangeActiveSelection() {
+        val prefs = context.getSharedPreferences("icon-pack-catalog", 0)
+        for (order in listOf("BAC", "ABC", "ACB")) {
+            val records = org.json.JSONArray()
+            for (name in order) {
+                val file = File(context.filesDir, "$name.apk").apply { writeText(name.toString()) }
+                records.put(org.json.JSONObject().put("id", name.toString()).put("path", file.path))
+            }
+            prefs.edit().putString("packs", records.toString()).putString("activeId", "C").commit()
+            val provider = IconPackProvider(context) { file ->
+                val id = file.readText()
+                if (id == "B") throw IOException("bad APK")
+                IconPack(id, id, emptyList(), emptyList(), IconEffects(), { null },
+                    entries = listOf(IconEntry(id, "sample", 1)))
+            }
+            assertEquals(listOf("A", "C"), provider.loadPersisted().map { it.id })
+            assertEquals("C", provider.activeId())
+            assertTrue(provider.issues.single().startsWith("B"))
+            assertNotNull(provider.sourceFile("B"))
+        }
+    }
 
     @Before fun setUp() {
         context = RuntimeEnvironment.getApplication()

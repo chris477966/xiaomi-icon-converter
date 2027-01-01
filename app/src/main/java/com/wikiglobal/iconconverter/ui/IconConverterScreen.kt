@@ -959,11 +959,20 @@ private fun SystemToolsScreen(
                 Switch(state.autoAdaptEnabled, setAutoAdapt)
             }
             Text("仅分析安装和更新事件，不修改系统主题。", style = MaterialTheme.typography.bodySmall)
+            if (state.autoAdaptEnabled) {
+                Text(if (state.pendingCount > 0) "已检测到 ${state.pendingCount} 个待分析事件" else "暂无待分析事件")
+                Text("系统可能限制事件送达，回到前台时会补查。", style = MaterialTheme.typography.bodySmall)
+            }
             with(state.autoAdaptSummary) {
-                Text("最近一次：$packageCount 个应用 · 匹配 $matchedCount 个组件 · 阻止 $blockedCount 个应用")
+                if (timestamp > 0) Text("上次分析已完成，未应用到桌面。共 $packageCount 个应用 · 匹配 $matchedCount 个组件 · 阻止 $blockedCount 个应用")
+                else Text("尚无分析报告")
                 TextButton(exportAutoAdapt, enabled = timestamp > 0) { Text("导出自动适配报告") }
             }
         }
+    }
+    if (state.packIssues.isNotEmpty()) item {
+        Text("部分图标包未加载，请重新导入对应 APK。")
+        state.packIssues.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
     }
     item {
         val lastApplySuccess = state.lastApplySummary?.let { summary ->
