@@ -722,17 +722,26 @@ class IconConverterViewModel(application: Application) : AndroidViewModel(applic
     }
 
     /** Runs once after app/pack changes; no Lazy item may load or rasterize a Drawable. */
-    /** SIZE-02 experimental profile: 0.98 candidate under A/B evaluation; not a locked release default. */
+    /**
+     * SIZE-02 experimental profile selected by A+C review: 0.98 candidate target, pack-level median
+     * over unique icons; not a locked release default until the device matrix passes.
+     */
     private val iconVisualProfile = IconVisualProfile.CANDIDATE_0_98
 
     /**
-     * Deterministic pack-level visual scale: median ideal scale over every matched drawable of the
-     * selection (no fixed-size sampling, which skewed toward larger glyphs). Preview and apply call
+     * Deterministic pack-level visual scale: median ideal scale over the unique matched icons of the
+     * selection (A: deduplicated by resource identity so package/activity aliases are not double
+     * counted; no fixed-size sampling, which skewed toward larger glyphs). Preview and apply call
      * this on the same matches, so both render with identical normalization geometry.
      */
     private fun iconPackVisualScale(matches: List<IconMatch>, packs: Map<String, IconPack>, fallback: IconPack?): Float {
         val boxes = ArrayList<com.wikiglobal.iconconverter.renderer.ContentBox?>(matches.size)
+        val seenIcons = HashSet<String>(matches.size * 2)
         for (match in matches) {
+            val identity = if (match.resourceIdentifier != 0) "id:${match.sourceIconPackId}:${match.resourceIdentifier}"
+            else "name:${match.sourceIconPackId}:${match.drawableName.orEmpty()}"
+            if (match.drawableName == null && match.resourceIdentifier == 0) continue
+            if (!seenIcons.add(identity)) continue
             val source = packs[match.sourceIconPackId] ?: fallback ?: continue
             val drawable = source.loadMatchedDrawable(match) ?: continue
             boxes += IconAlphaAnalyzer.legacyContentBox(drawable, iconVisualProfile.alphaThreshold)
