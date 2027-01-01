@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-apk="app/src/main/assets/providers/Lawnicons.2.18.0.apk"
+apk="app/src/main/assets/providers/Lawnicons.2.19.0.apk"
 sdk_root=${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}
 : "${sdk_root:?Set ANDROID_SDK_ROOT or ANDROID_HOME}"
 aapt2_bin=
@@ -9,7 +9,7 @@ for tool in "$sdk_root"/build-tools/*/aapt2; do
     if [ -x "$tool" ]; then aapt2_bin="$tool"; fi
 done
 : "${aapt2_bin:?No executable aapt2 found in Android build-tools}"
-expected="e830b37e1cd7cd66487492f4a1084ba086254b2b09541d729da0ec2169a73bfe"
+expected="5ed67a0338c207bd0f8c44392dedbae8d0449fef5c8d773a202451d42bbd8cdd"
 actual="$(shasum -a 256 "$apk" | awk '{print $1}')"
 [ "$actual" = "$expected" ]
 "$aapt2_bin" dump resources "$apk" | grep -q 'xml/grayscale_icon_map'

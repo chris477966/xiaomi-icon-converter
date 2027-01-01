@@ -32,7 +32,7 @@ class LawniconsThemedIndex(entries: Iterable<LawniconsThemeEntry>) {
  */
 class LawniconsThemedProvider(private val context: Context) {
     companion object {
-        const val BUNDLED_APK_SHA256 = "e830b37e1cd7cd66487492f4a1084ba086254b2b09541d729da0ec2169a73bfe"
+        const val BUNDLED_APK_SHA256 = "5ed67a0338c207bd0f8c44392dedbae8d0449fef5c8d773a202451d42bbd8cdd"
     }
 
     private var resources: Resources? = null
@@ -41,11 +41,11 @@ class LawniconsThemedProvider(private val context: Context) {
 
     fun load(): LawniconsProviderState {
         if (state.status == LawniconsProviderStatus.READY) return state
-        val target = File(context.cacheDir, "provider/lawnicons-2.18.0.apk")
+        val target = File(context.cacheDir, "provider/lawnicons-2.19.0.apk")
         try {
             target.parentFile?.mkdirs()
             if (!target.exists() || sha256(target) != BUNDLED_APK_SHA256) {
-                context.assets.open("providers/Lawnicons.2.18.0.apk").use { input -> target.outputStream().use(input::copyTo) }
+                context.assets.open("providers/Lawnicons.2.19.0.apk").use { input -> target.outputStream().use(input::copyTo) }
             }
             if (sha256(target) != BUNDLED_APK_SHA256) return fail(LawniconsProviderStatus.APK_SHA_FAILED, "Lawnicons APK SHA-256 verification failed")
             val appInfo = (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {

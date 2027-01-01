@@ -26,7 +26,7 @@ class LawniconsThemedProviderTest {
     }
 
     @Test fun `bundled Lawnicons apk has the published SHA256`() {
-        val file = File("src/main/assets/providers/Lawnicons.2.18.0.apk")
+        val file = File("src/main/assets/providers/Lawnicons.2.19.0.apk")
         assertTrue(file.isFile)
         val sha = file.inputStream().use { input -> MessageDigest.getInstance("SHA-256").digest(input.readBytes()).joinToString("") { "%02x".format(it) } }
         assertEquals(LawniconsThemedProvider.BUNDLED_APK_SHA256, sha)
