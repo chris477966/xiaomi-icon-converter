@@ -237,17 +237,41 @@ class ThemeBackupManager(private val filesDir: File, private val root: ThemeRoot
         val phase = session.stockModeChange ?: return
         val current = root.iconMode()
         if (phase != StockModeChange.ACTIVE && current == IconMode.STOCK) return
-        check(current == IconMode.CUSTOM) { "系统图标状态已变化或无法读取，已停止恢复" }
+        check(current == IconMode.STOCK || current == IconMode.CUSTOM) { "系统图标状态已变化或无法读取，已停止恢复" }
         store.save(session.copy(stockModeChange = StockModeChange.RESTORING))
-        check(root.changeVerifiedMode(false, file) && root.iconMode() == IconMode.STOCK) { "无法确认原图标状态已恢复" }
+        // If the system already reports the stock state (flag reset outside the tool), there is nothing
+        // to write back; the caller still removes the owned overlay.
+        if (current == IconMode.CUSTOM) {
+            check(root.changeVerifiedMode(false, file) && root.iconMode() == IconMode.STOCK) { "无法确认原图标状态已恢复" }
+        }
     }
 
     fun install(patched: File, iconPack: String, mode: String, paletteHash: String?, hyperOsVersion: String = "UNKNOWN", launcherVersion: String = "UNKNOWN", foreground: Boolean = false): Result<ThemeSession> = runCatching {
         val session = store.load() ?: ensureOriginalBackup(hyperOsVersion, launcherVersion).getOrThrow()
         check(!session.unverified()) { guidance(session) }
         if (session.stockModeChange != null) {
-            check(session.stockModeChange == StockModeChange.ACTIVE && root.iconMode() == IconMode.CUSTOM) {
+            check(session.stockModeChange == StockModeChange.ACTIVE) {
                 "系统图标状态已变化或操作未完成，请检查后恢复主题"
+            }
+            if (root.iconMode() != IconMode.CUSTOM) {
+                // The system flag can be reset outside the tool (for example by the system theme app)
+                // while our verified overlay is still the active archive. Only re-assert the custom
+                // state when that archive is still the one this session installed.
+                val active = root.inspect(SuThemeRootExecutor.ACTIVE_ICONS)
+                val installedSha = session.lastInstalledSha256
+                val owned = active != null && installedSha != null && active.sha256 == installedSha &&
+                    (session.installedIdentity == null || active.identity == session.installedIdentity)
+                check(owned && root.iconMode() == IconMode.STOCK) {
+                    "系统图标状态已变化或操作未完成，请检查后恢复主题"
+                }
+                store.save(session.copy(stockModeChange = StockModeChange.APPLYING))
+                val healed = root.changeVerifiedMode(true, session.original.copy(sha256 = installedSha!!, identity = session.installedIdentity)) &&
+                    root.iconMode() == IconMode.CUSTOM
+                if (!healed) {
+                    store.save(session)
+                    error("系统图标状态已变化或操作未完成，请检查后恢复主题")
+                }
+                store.save(session)
             }
         }
         check(ownershipState() !is ThemeOwnershipState.ExternalChanged) {

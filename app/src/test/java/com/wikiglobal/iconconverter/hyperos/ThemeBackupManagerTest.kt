@@ -160,6 +160,37 @@ class ThemeBackupManagerTest {
         assertEquals(0, f.fake.atomicWrites)
     }
 
+    @Test fun applyRecoversWhenSystemIconFlagWasResetButOwnedOverlayRemains() {
+        val f = defaults()
+        f.state = IconMode.STOCK
+        f.applyIcons()
+        assertEquals(StockModeChange.ACTIVE, f.store.load()?.stockModeChange)
+        f.state = IconMode.STOCK // system flag reset outside the tool, overlay still ours
+        f.applyIcons()
+        assertEquals(IconMode.CUSTOM, f.state)
+        assertEquals(StockModeChange.ACTIVE, f.store.load()?.stockModeChange)
+    }
+
+    @Test fun restoreSucceedsWhenSystemIconFlagIsAlreadyStock() {
+        val f = defaults()
+        f.state = IconMode.STOCK
+        f.applyIcons()
+        f.state = IconMode.STOCK
+        assertEquals(ThemeBackupManager.RestoreResult.CHANGED, f.manager().restore().getOrThrow())
+        assertNull(f.overlay)
+        assertNull(f.store.load())
+    }
+
+    @Test fun applyStillRefusesWhenFlagResetAndOverlayIsNoLongerOwned() {
+        val f = defaults()
+        f.state = IconMode.STOCK
+        f.applyIcons()
+        f.state = IconMode.STOCK
+        f.overlay = f.overlay!!.copy(sha256 = "external")
+        assertTrue(runCatching { f.applyIcons() }.isFailure)
+        assertEquals(StockModeChange.ACTIVE, f.store.load()?.stockModeChange)
+    }
+
     private class DefaultFixture {
         val dir = Files.createTempDirectory("missing-overlay").toFile()
         val stock = File(dir, "stock.zip")
@@ -472,17 +503,17 @@ launcherVersion=test
         }
     }
 
-    @Test fun externalStateOrArchiveStopsRestoreAndReapply() {
-        for (archiveChanged in listOf(true, false)) {
-            val f = defaults()
-            f.state = IconMode.STOCK
-            f.applyIcons()
-            if (archiveChanged) f.overlay = f.overlay!!.copy(sha256 = "other") else f.state = IconMode.STOCK
-            assertTrue(f.manager().restore().isFailure)
-            assertTrue(runCatching { f.applyIcons() }.isFailure)
-            assertEquals(1, f.writes)
-            assertEquals(0, f.removals)
-        }
+    @Test fun externalArchiveChangeStopsRestoreAndReapply() {
+        // A reset system flag with our own overlay still active is recoverable (see the recovery tests);
+        // an externally replaced archive must still block both paths.
+        val f = defaults()
+        f.state = IconMode.STOCK
+        f.applyIcons()
+        f.overlay = f.overlay!!.copy(sha256 = "other")
+        assertTrue(f.manager().restore().isFailure)
+        assertTrue(runCatching { f.applyIcons() }.isFailure)
+        assertEquals(1, f.writes)
+        assertEquals(0, f.removals)
     }
 
     @Test fun launcherFailureRestoresBoth() {
