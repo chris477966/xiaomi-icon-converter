@@ -10,8 +10,11 @@ import com.wikiglobal.iconconverter.model.IconPack
 import com.wikiglobal.iconconverter.model.IconPackParseDiagnostics
 import java.io.ByteArrayInputStream
 import java.io.File
+import java.security.MessageDigest
 import java.util.zip.ZipFile
 import javax.xml.parsers.DocumentBuilderFactory
+import org.json.JSONArray
+import org.json.JSONObject
 import org.w3c.dom.Element
 
 /** Opens an APK selected through SAF, then resolves drawables through its compiled Resources table. */
@@ -24,7 +27,7 @@ class IconPackParser(private val context: Context) {
     }
 
     /** Shared by user-selected packs and trusted bundled providers; resources are always resolved through aapt ids. */
-    fun parseApk(localApk: File): IconPack {
+    fun parseApk(localApk: File, cachedEntries: List<IconEntry>? = null): IconPack {
         val packageManager = context.packageManager
         @Suppress("DEPRECATION")
         val archive = packageManager.getPackageArchiveInfo(localApk.absolutePath, 0)
@@ -34,6 +37,7 @@ class IconPackParser(private val context: Context) {
             publicSourceDir = localApk.absolutePath
         }
         val resources = packageManager.getResourcesForApplication(appInfo)
+        val contentHash = sha256(localApk)
         val errors = mutableListOf<String>()
         fun recordError(message: String) {
             if (errors.size < MAX_DIAGNOSTIC_ERRORS && message !in errors) errors += message
@@ -95,50 +99,76 @@ class IconPackParser(private val context: Context) {
             Log.i(TAG, "mapping package=${mapping.component.packageName} drawableName=$normalized drawableId=${drawable.first} mipmapId=${mipmap.first} drawableLoaded=${drawable.second} mipmapLoaded=${mipmap.second}")
         }
 
-        val drawableXml = discoverXmlResources(localApk, "drawable.xml", errors)
-        val iconPackXml = discoverXmlResources(localApk, "iconpack.xml", errors)
-        val zipDiscovery = discoverZipResources(localApk, errors)
-
-        val candidates = linkedMapOf<String, NamedResourceCandidate>()
-        fun addCandidate(candidate: NamedResourceCandidate) {
-            val normalizedName = normalizeResourceName(candidate.name)?.name ?: return
-            val normalized = NamedResourceCandidate(normalizedName, candidate.type)
-            val key = "${candidate.type ?: "*"}:${normalized.name}"
-            candidates.putIfAbsent(key, normalized)
-        }
-        drawableXml.names.forEach(::addCandidate)
-        iconPackXml.names.forEach(::addCandidate)
-        parsed.mappings.forEach { addCandidate(NamedResourceCandidate(it.drawableName, null)) }
-        parsed.calendars.flatMap { it.dayDrawables.values }.forEach { addCandidate(NamedResourceCandidate(it, null)) }
-        zipDiscovery.names.forEach(::addCandidate)
-
-        val mappedPackages = parsed.mappings.groupBy { normalizeResourceName(it.drawableName)?.name.orEmpty() }
-            .mapValues { (_, mappings) -> mappings.map { it.component.packageName }.toSet() }
-        val entries = candidates.values.mapNotNull { candidate ->
-            val resolved = resolveResource(candidate.name, candidate.type, true) ?: return@mapNotNull null
-            IconEntry(
-                iconPackId = archive.packageName,
-                resourceName = resolved.name,
-                resourceIdentifier = resolved.id,
-                resourceType = resolved.type,
-                mappedPackageNames = mappedPackages[resolved.name].orEmpty(),
-                searchableKeywords = setOf(resolved.name) + mappedPackages[resolved.name].orEmpty()
+        // Startup trusts the already validated catalog for this exact APK signature: rebuilding the
+        // candidate index calls getIdentifier for every declared icon (tens of thousands for large
+        // packs) and dominates cold-start time. Mappings are still re-read from the APK every time.
+        val entries: List<IconEntry>
+        val diagnostics: IconPackParseDiagnostics
+        // The content-addressed sidecar cache keeps startup fast even when the catalog needs repair.
+        val trustedEntries = (cachedEntries?.takeIf { it.isNotEmpty() } ?: readIndexCache(contentHash))
+            ?.takeIf { list -> list.all { it.iconPackId == archive.packageName } }
+        if (trustedEntries != null) {
+            entries = trustedEntries
+            diagnostics = IconPackParseDiagnostics(
+                appFilterPresent = appFilterSource != null,
+                mappingCount = parsed.mappings.size,
+                calendarMappingCount = parsed.calendars.size,
+                drawableXmlPresent = false,
+                drawableXmlIconCount = 0,
+                iconPackXmlPresent = false,
+                iconPackXmlIconCount = 0,
+                zipCandidateCount = 0,
+                resolvedResourceCount = entries.size,
+                entryCount = entries.size,
+                errors = errors.toList()
             )
-        }.distinctBy { it.resourceType to it.resourceName }.sortedBy { it.resourceName }
+        } else {
+            val drawableXml = discoverXmlResources(localApk, "drawable.xml", errors)
+            val iconPackXml = discoverXmlResources(localApk, "iconpack.xml", errors)
+            val zipDiscovery = discoverZipResources(localApk, errors)
 
-        val diagnostics = IconPackParseDiagnostics(
-            appFilterPresent = appFilterSource != null,
-            mappingCount = parsed.mappings.size,
-            calendarMappingCount = parsed.calendars.size,
-            drawableXmlPresent = drawableXml.present,
-            drawableXmlIconCount = drawableXml.names.size,
-            iconPackXmlPresent = iconPackXml.present,
-            iconPackXmlIconCount = iconPackXml.names.size,
-            zipCandidateCount = zipDiscovery.names.size,
-            resolvedResourceCount = entries.size,
-            entryCount = entries.size,
-            errors = errors.toList()
-        )
+            val candidates = linkedMapOf<String, NamedResourceCandidate>()
+            fun addCandidate(candidate: NamedResourceCandidate) {
+                val normalizedName = normalizeResourceName(candidate.name)?.name ?: return
+                val normalized = NamedResourceCandidate(normalizedName, candidate.type)
+                val key = "${candidate.type ?: "*"}:${normalized.name}"
+                candidates.putIfAbsent(key, normalized)
+            }
+            drawableXml.names.forEach(::addCandidate)
+            iconPackXml.names.forEach(::addCandidate)
+            parsed.mappings.forEach { addCandidate(NamedResourceCandidate(it.drawableName, null)) }
+            parsed.calendars.flatMap { it.dayDrawables.values }.forEach { addCandidate(NamedResourceCandidate(it, null)) }
+            zipDiscovery.names.forEach(::addCandidate)
+
+            val mappedPackages = parsed.mappings.groupBy { normalizeResourceName(it.drawableName)?.name.orEmpty() }
+                .mapValues { (_, mappings) -> mappings.map { it.component.packageName }.toSet() }
+            entries = candidates.values.mapNotNull { candidate ->
+                val resolved = resolveResource(candidate.name, candidate.type, true) ?: return@mapNotNull null
+                IconEntry(
+                    iconPackId = archive.packageName,
+                    resourceName = resolved.name,
+                    resourceIdentifier = resolved.id,
+                    resourceType = resolved.type,
+                    mappedPackageNames = mappedPackages[resolved.name].orEmpty(),
+                    searchableKeywords = setOf(resolved.name) + mappedPackages[resolved.name].orEmpty()
+                )
+            }.distinctBy { it.resourceType to it.resourceName }.sortedBy { it.resourceName }
+            if (entries.isNotEmpty()) runCatching { writeIndexCache(contentHash, entries) }
+
+            diagnostics = IconPackParseDiagnostics(
+                appFilterPresent = appFilterSource != null,
+                mappingCount = parsed.mappings.size,
+                calendarMappingCount = parsed.calendars.size,
+                drawableXmlPresent = drawableXml.present,
+                drawableXmlIconCount = drawableXml.names.size,
+                iconPackXmlPresent = iconPackXml.present,
+                iconPackXmlIconCount = iconPackXml.names.size,
+                zipCandidateCount = zipDiscovery.names.size,
+                resolvedResourceCount = entries.size,
+                entryCount = entries.size,
+                errors = errors.toList()
+            )
+        }
         Log.i(TAG, "Icon pack ${archive.packageName}: ${diagnostics.summary}")
         diagnostics.errors.forEach { Log.w(TAG, "Icon pack ${archive.packageName}: $it") }
         if (diagnostics.resourceIndexFailed) {
@@ -173,6 +203,55 @@ class IconPackParser(private val context: Context) {
             },
             diagnostics = diagnostics
         )
+    }
+
+    private fun indexCacheFile(contentHash: String) = File(File(context.filesDir, "icon-pack-index").apply { mkdirs() }, "$contentHash.json")
+
+    private fun readIndexCache(contentHash: String): List<IconEntry>? = runCatching {
+        val file = indexCacheFile(contentHash)
+        if (!file.isFile) return@runCatching null
+        val array = JSONArray(file.readText())
+        if (array.length() == 0) return@runCatching null
+        (0 until array.length()).map { index ->
+            val item = array.getJSONObject(index)
+            IconEntry(
+                iconPackId = item.getString("iconPackId"),
+                resourceName = item.getString("resourceName"),
+                resourceIdentifier = item.getInt("resourceIdentifier"),
+                resourceType = item.getString("resourceType"),
+                mappedPackageNames = item.optJSONArray("mappedPackageNames").toStringSet(),
+                searchableKeywords = item.optJSONArray("searchableKeywords").toStringSet()
+            )
+        }
+    }.getOrNull()
+
+    private fun writeIndexCache(contentHash: String, entries: List<IconEntry>) {
+        val array = JSONArray(entries.map { entry -> JSONObject().apply {
+            put("iconPackId", entry.iconPackId); put("resourceName", entry.resourceName)
+            put("resourceIdentifier", entry.resourceIdentifier); put("resourceType", entry.resourceType)
+            put("mappedPackageNames", JSONArray(entry.mappedPackageNames.toList()))
+            put("searchableKeywords", JSONArray(entry.searchableKeywords.toList()))
+        } })
+        val target = indexCacheFile(contentHash)
+        val temp = File(target.parentFile, "${target.name}.tmp")
+        temp.writeText(array.toString())
+        if (!temp.renameTo(target)) { target.delete(); temp.renameTo(target) }
+    }
+
+    private fun JSONArray?.toStringSet(): Set<String> =
+        if (this == null) emptySet() else (0 until length()).map { getString(it) }.toSet()
+
+    private fun sha256(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(1 shl 16)
+            while (true) {
+                val read = input.read(buffer)
+                if (read <= 0) break
+                digest.update(buffer, 0, read)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
     private data class ResourceCandidate(val name: String, val type: String, val id: Int)

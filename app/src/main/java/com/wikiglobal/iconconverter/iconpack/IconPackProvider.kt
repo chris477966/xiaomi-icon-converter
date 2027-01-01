@@ -19,7 +19,7 @@ import org.json.JSONObject
 
 /** Storage and resource loading boundary for icon packs. UI and matching do not know APK paths. */
 class IconPackProvider(private val context: Context,
-    private val parse: (File) -> IconPack = IconPackParser(context)::parseApk
+    private val parse: (File, List<IconEntry>?) -> IconPack = { file, entries -> IconPackParser(context).parseApk(file, entries) }
 ) {
     private val root = File(context.filesDir, "icon-packs")
     private val catalog = context.getSharedPreferences("icon-pack-catalog", Context.MODE_PRIVATE)
@@ -42,13 +42,13 @@ class IconPackProvider(private val context: Context,
             context.contentResolver.openInputStream(uri)?.use { input ->
                 FileOutputStream(temp).use { output -> input.copyTo(output); output.fd.sync() }
             } ?: error("无法读取所选图标包")
-            val parsed = parse(temp)
+            val parsed = parse(temp, null)
             check(parsed.entries.isNotEmpty()) { "未找到可用资源" }
             val previous = catalogArray().singleOrNull { it.optString("id") == parsed.id }
             val destination = File(root, "${safe(parsed.packageName)}-${java.util.UUID.randomUUID()}.apk")
             check(temp.renameTo(destination)) { "无法保存图标包" }
             val stable = try {
-                parse(destination).also {
+                parse(destination, null).also {
                     check(it.id == parsed.id && it.packageName == it.id && it.entries.size == parsed.entries.size)
                     saveCatalog(it, destination)
                 }
@@ -77,7 +77,7 @@ class IconPackProvider(private val context: Context,
         val isolated = linkedMapOf<String, String>()
         for (file in root.listFiles().orEmpty()) {
             if (!isManagedApk(file) || file.absolutePath in paths) continue
-            val pack = try { parse(file) } catch (_: Exception) { null }
+            val pack = try { parse(file, null) } catch (_: Exception) { null }
             when {
                 pack == null || pack.id.isBlank() || pack.id != pack.packageName || pack.entries.isEmpty() ||
                     pack.entries.any { it.iconPackId != pack.id || it.resourceName.isBlank() } ->
@@ -95,19 +95,24 @@ class IconPackProvider(private val context: Context,
                     failures[id] = "文件缺失"
                     continue
                 }
-                val parsed = parse(file)
+                val signature = item.optString("signature")
+                val fileSignature = sha256(file)
+                val cachedEntries = runCatching {
+                    if (signature.isBlank() || item.optInt("indexVersion") != 2) null
+                    else readEntries(item.getJSONArray("entries"), id).takeIf { it.isNotEmpty() }
+                }.getOrNull()
+                // Reuse validated catalog entries only for the exact APK bytes they were built from;
+                // otherwise rebuild the index from the APK.
+                val trustedEntries = cachedEntries?.takeIf { fileSignature == signature && item.optString("packageName", id) == id }
+                val parsed = parse(file, trustedEntries)
                 if (parsed.id != id || parsed.entries.isEmpty()) {
                     failures[id] = "包名不匹配或格式不支持"
                     continue
                 }
-                val signature = item.optString("signature")
-                val conflict = (signature.isNotBlank() && sha256(file) != signature) ||
+                val conflict = (signature.isNotBlank() && fileSignature != signature) ||
                     item.optString("packageName", id) != parsed.packageName
                 if (conflict) failures[id] = "目录与本地 APK 不一致，已保留原记录"
-                val cached = runCatching {
-                    if (signature.isBlank() || item.optInt("indexVersion") != 2) return@runCatching null
-                    readEntries(item.getJSONArray("entries"), id).takeIf { it == parsed.entries }
-                }.getOrNull()
+                val cached = trustedEntries
                 if (!needsRepair && !conflict && cached == null) runCatching { saveCatalog(parsed, file) }.onFailure { failures[id] = "索引更新失败，当前使用 APK 解析结果" }
                 loaded[id] = parsed
                 result += parsed
@@ -151,7 +156,7 @@ class IconPackProvider(private val context: Context,
         check(isManagedApk(file))
         val digest = record.getString("signature")
         check(sha256(file) == digest)
-        val pack = parse(file)
+        val pack = parse(file, null)
         check(pack.id == id && pack.packageName == id && pack.entries.isNotEmpty())
         synchronized(catalog) {
             check(catalogLoaded && catalog.getString("packs", null) == cachedRaw)
@@ -184,7 +189,7 @@ class IconPackProvider(private val context: Context,
         for (file in files) {
             try {
                 val digest = sha256(file)
-                val pack = parse(file)
+                val pack = parse(file, null)
                 check(pack.id.isNotBlank() && pack.id == pack.packageName && pack.entries.isNotEmpty())
                 check(pack.entries.all { it.iconPackId == pack.id && it.resourceName.isNotBlank() })
                 val record = recordFor(pack, file)

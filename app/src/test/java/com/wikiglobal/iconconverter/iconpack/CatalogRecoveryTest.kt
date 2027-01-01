@@ -22,7 +22,7 @@ class CatalogRecoveryTest {
     private val backups get() = File(context.filesDir, "catalog-backups")
     private val raw = "{bad json"
 
-    private fun newProvider() = IconPackProvider(context) { file ->
+    private fun newProvider() = IconPackProvider(context) { file, _ ->
         val id = file.readText()
         check(id != "bad")
         IconPack(id, id, emptyList(), emptyList(), IconEffects(), { null },

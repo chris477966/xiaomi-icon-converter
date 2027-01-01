@@ -45,7 +45,7 @@ class AutoAdaptStorageTest {
                 records.put(org.json.JSONObject().put("id", name.toString()).put("path", file.path))
             }
             prefs.edit().putString("packs", records.toString()).putString("activeId", "C").commit()
-            val provider = IconPackProvider(context) { file ->
+            val provider = IconPackProvider(context) { file, _ ->
                 val id = file.readText()
                 if (id == "B") throw IOException("bad APK")
                 IconPack(id, id, emptyList(), emptyList(), IconEffects(), { null },
