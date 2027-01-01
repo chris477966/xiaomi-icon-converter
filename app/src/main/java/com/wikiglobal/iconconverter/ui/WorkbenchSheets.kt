@@ -194,6 +194,7 @@ internal fun IconPickerSheet(
                         }
                     }
                     SearchField(state.iconSearchQuery, search, "搜索图标资源")
+                    state.pickerError?.let { WorkbenchNotice("未能选择该图标", it, error = true) }
                     if (state.iconSearchResults.isNotEmpty()) SecondaryText("点选资源即可更新预览")
                 }
             }
