@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -46,6 +47,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -78,6 +80,7 @@ internal fun rememberWorkbenchSearch(): WorkbenchSearch =
 
 private val PaneWidth = 248.dp
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun IconWorkbench(
     state: ConverterUiState,
@@ -98,9 +101,19 @@ internal fun IconWorkbench(
     val style = monet.style
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
-    val result = remember(state.matches, search.query) { state.matches.filterWorkbenchApps(search.query) }
+    var unmatchedOnly by rememberSaveable { mutableStateOf(false) }
+    val targetKeys = state.iconPreviews.target.keys
+    val isUnmatched: (com.wikiglobal.iconconverter.model.IconMatch) -> Boolean = { match ->
+        val key = componentPreviewKey(match.app.packageName, match.app.launcherActivity)
+        if (packMode) key !in targetKeys
+        else key !in monet.generated && monet.overrides[key] != MaterialSourceOverride.KEEP
+    }
+    val unmatchedCount = if (packMode) packUnmatchedCount(state.matches, targetKeys)
+    else materialUnmatchedCount(state.matches, monet.generated.keys, monet.overrides)
+    val result = remember(state.matches, search.query, unmatchedOnly, targetKeys, monet.generated, monet.overrides) {
+        state.matches.filterWorkbenchApps(search.query, unmatchedOnly, isUnmatched)
+    }
     val canPickPackIcon = state.iconPack?.entries?.isNotEmpty() == true
-    val resolvedPreviews = state.iconPreviews.target.size
     var selectedKey by rememberSaveable { mutableStateOf<String?>(null) }
     var shapeSheet by rememberSaveable { mutableStateOf(false) }
     var colorSheet by rememberSaveable { mutableStateOf(false) }
@@ -110,9 +123,9 @@ internal fun IconWorkbench(
 
     val sourceBlock: @Composable () -> Unit = {
         if (packMode) {
-            PackSource(state, state.matchedCount, manage, importPack, openCatalogSettings)
+            PackSource(state, state.matchedCount, importPack, openCatalogSettings)
         } else {
-            MaterialSource(monet, state.matches.size) { colorSheet = true }
+            MaterialSource(monet, state.matches.size)
         }
     }
     val loadingBlock: @Composable () -> Unit = {
@@ -122,28 +135,47 @@ internal fun IconWorkbench(
         }
     }
     val toolsBlock: @Composable () -> Unit = {
-        PreviewTools(
-            summary = if (twoPane) null
-            else if (packMode) "预览 $resolvedPreviews / ${state.launcherActivityCount} 个组件"
-            else "预览 ${monet.generated.size} / ${state.matches.size} 个组件",
-            shape = if (packMode) state.iconPackStyle.shape else style.shape,
-            shapeEnabled = !state.loading,
-            showSearch = state.matches.isNotEmpty(),
-            searchVisible = search.visible,
-            onShape = { shapeSheet = true },
-            onSearch = {
-                if (search.visible) {
-                    focus.clearFocus()
-                    search.query = ""
-                }
-                search.visible = !search.visible
-            },
-        )
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text("桌面预览", Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleMedium)
+            if (state.matches.isNotEmpty()) IconButton(
+                onClick = {
+                    if (search.visible) {
+                        focus.clearFocus()
+                        search.query = ""
+                    }
+                    search.visible = !search.visible
+                },
+                modifier = Modifier.size(48.dp),
+            ) {
+                Icon(
+                    if (search.visible) Icons.Default.Close else Icons.Default.Search,
+                    if (search.visible) "关闭应用搜索" else "搜索应用",
+                )
+            }
+        }
         if (search.visible && state.matches.isNotEmpty()) {
-            SearchField(
-                query = search.query,
-                onChange = { search.query = it },
-                label = "搜索应用",
+            SearchField(query = search.query, onChange = { search.query = it }, label = "搜索应用")
+        }
+        FlowRow(
+            Modifier.fillMaxWidth().padding(top = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            WorkbenchChip(
+                label = "未匹配 $unmatchedCount",
+                selected = unmatchedOnly,
+                enabled = state.matches.isNotEmpty() && (unmatchedCount > 0 || unmatchedOnly),
+            ) { unmatchedOnly = !unmatchedOnly }
+            if (packMode) WorkbenchChip("管理图标包", enabled = !state.loading, onClick = manage)
+            else WorkbenchChip("配色设置", enabled = !state.loading, onClick = { colorSheet = true })
+            WorkbenchChip(
+                label = "形状：${shapeLabel(if (packMode) state.iconPackStyle.shape else style.shape)}",
+                enabled = !state.loading,
+                onClick = { shapeSheet = true },
             )
         }
     }
@@ -169,16 +201,18 @@ internal fun IconWorkbench(
             }
             if (!state.loading && result.isEmpty()) {
                 item(key = "empty_preview", span = { GridItemSpan(maxLineSpan) }) {
-                    if (search.query.isNotBlank() && state.matches.isNotEmpty()) {
-                        WorkbenchNotice("找不到匹配的应用", "试试应用名或包名。") {
+                    when {
+                        unmatchedOnly && state.matches.isNotEmpty() -> WorkbenchNotice("没有未匹配的组件", "当前所有组件都已获得转换图标。") {
+                            TextButton(onClick = { unmatchedOnly = false }) { Text("查看全部") }
+                        }
+                        search.query.isNotBlank() && state.matches.isNotEmpty() -> WorkbenchNotice("找不到匹配的应用", "试试应用名或包名。") {
                             TextButton(onClick = {
                                 search.query = ""
                                 focus.clearFocus()
                                 scope.launch { gridState.scrollToItem(0) }
                             }) { Text("清除搜索") }
                         }
-                    } else {
-                        WorkbenchNotice("没有可预览的应用", "当前没有读取到桌面应用。")
+                        else -> WorkbenchNotice("没有可预览的应用", "当前没有读取到桌面应用。")
                     }
                 }
             }
@@ -195,8 +229,8 @@ internal fun IconWorkbench(
                     WorkbenchPreviewTile(
                         label = match.app.label,
                         bitmap = target ?: original,
-                        status = status.label.takeIf { status != PackPreviewStatus.AUTOMATIC },
-                        accented = status.accented,
+                        status = if (unmatchedOnly) status.label else null,
+                        accented = unmatchedOnly && status.accented,
                         announcedStatus = status.label,
                         enabled = canPickPackIcon && !state.loading,
                         onClick = { focus.clearFocus(); openPicker(match.app) },
@@ -205,19 +239,14 @@ internal fun IconWorkbench(
                     val generated = monet.generated[component]
                     val bitmap = rememberMaterialBitmap(monet, component, previewCache)
                     val override = monet.overrides[component] ?: MaterialSourceOverride.AUTO
-                    val (status, showStatus, accented) = when {
-                        override == MaterialSourceOverride.KEEP -> Triple("保留原图", true, true)
-                        override != MaterialSourceOverride.AUTO -> Triple("手动来源", true, true)
-                        generated != null -> Triple("已生成", false, false)
-                        monet.available -> Triple("保留原图", true, false)
-                        else -> Triple("待生成", true, false)
-                    }
+                    val announced = materialUnmatchedReason(generated != null, override, monet.available)
+                    val showStatus = unmatchedOnly && isUnmatched(match)
                     WorkbenchPreviewTile(
                         label = match.app.label,
                         bitmap = if (generated == null) original else bitmap,
-                        status = status.takeIf { showStatus },
-                        accented = accented,
-                        announcedStatus = status,
+                        status = if (showStatus) announced else null,
+                        accented = showStatus && override != MaterialSourceOverride.AUTO,
+                        announcedStatus = announced,
                         enabled = !state.loading,
                         onClick = { focus.clearFocus(); selectedKey = component },
                     )
@@ -253,7 +282,7 @@ internal fun IconWorkbench(
                 columns = GridCells.Fixed(columns),
                 modifier = Modifier.fillMaxSize(),
                 state = gridState,
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 12.dp),
+                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 content = gridContent,
@@ -321,50 +350,9 @@ internal fun IconWorkbench(
 }
 
 @Composable
-private fun PreviewTools(
-    summary: String?,
-    shape: IconShape,
-    shapeEnabled: Boolean,
-    showSearch: Boolean,
-    searchVisible: Boolean,
-    onShape: () -> Unit,
-    onSearch: () -> Unit,
-) {
-    // At 200% font the shape control and search already fill a 320dp row; the aggregate count is
-    // still present in the source row, so drop the squeezed remainder instead of showing a stub.
-    val denseFont = LocalDensity.current.fontScale >= 1.5f
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = 48.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        if (denseFont || summary == null) {
-            Spacer(Modifier.weight(1f))
-        } else {
-            Text(
-                summary,
-                Modifier.weight(1f),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        ShapeAction(shape, shapeEnabled, onShape)
-        if (showSearch) IconButton(onClick = onSearch, modifier = Modifier.size(48.dp)) {
-            Icon(
-                if (searchVisible) Icons.Default.Close else Icons.Default.Search,
-                if (searchVisible) "关闭应用搜索" else "搜索应用",
-            )
-        }
-    }
-}
-
-@Composable
 private fun PackSource(
     state: ConverterUiState,
     matchedCount: Int,
-    manage: () -> Unit,
     importPack: () -> Unit,
     openCatalogSettings: () -> Unit,
 ) {
@@ -388,7 +376,6 @@ private fun PackSource(
                         SecondaryText("已匹配 $matchedCount / ${state.launcherActivityCount} 个桌面组件")
                     }
                 }
-                TextButton(onClick = manage, modifier = Modifier.heightIn(min = 48.dp)) { Text("管理") }
             }
         }
         when {
@@ -410,7 +397,7 @@ private fun PackSource(
                 TextButton(openCatalogSettings) { Text("查看文件状态") }
                 TextButton(importPack) { Text("导入图标包") }
             }
-            else -> WorkbenchNotice("导入第一个图标包", "选择 APK 文件，预览当前应用的图标匹配。") {
+            else -> WorkbenchNotice("从一个图标包开始", "选择 APK 文件，预览当前应用的图标匹配。") {
                 TextButton(importPack) { Text("导入图标包") }
             }
         }
@@ -419,7 +406,7 @@ private fun PackSource(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun MaterialSource(monet: MonetUiState, total: Int, onClick: () -> Unit) {
+private fun MaterialSource(monet: MonetUiState, total: Int) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(
             Modifier.fillMaxWidth().heightIn(min = 64.dp),
@@ -438,7 +425,6 @@ private fun MaterialSource(monet: MonetUiState, total: Int, onClick: () -> Unit)
                 } else "尚未生成 · 下方显示应用原图"
                 SecondaryText(status)
             }
-            TextButton(onClick, Modifier.heightIn(min = 48.dp)) { Text("配色设置") }
         }
         monet.palette?.colors(monet.dark)?.let { (background, foreground) ->
             FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -461,6 +447,27 @@ private fun PaletteSwatch(color: Int, label: String) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
         Surface(Modifier.size(16.dp), color = Color(color), shape = CircleShape, border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {}
         SecondaryText(label)
+    }
+}
+
+@Composable
+private fun WorkbenchChip(label: String, selected: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        shape = RoundedCornerShape(22.dp),
+        color = if (selected) colors.secondaryContainer else colors.surfaceVariant.copy(alpha = 0.6f),
+        contentColor = when {
+            !enabled -> colors.onSurface.copy(alpha = 0.38f)
+            selected -> colors.onSecondaryContainer
+            else -> colors.onSurfaceVariant
+        },
+        modifier = Modifier.heightIn(min = 48.dp).semantics { this.selected = selected },
+    ) {
+        Box(Modifier.padding(horizontal = 14.dp), contentAlignment = Alignment.Center) {
+            Text(label, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
     }
 }
 

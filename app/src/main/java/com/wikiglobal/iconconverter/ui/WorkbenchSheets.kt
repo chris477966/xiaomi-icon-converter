@@ -374,7 +374,7 @@ internal fun MaterialOverrideSheet(
         if (availability.native) item { SheetChoice("官方单色", selected = selected == MaterialSourceOverride.NATIVE) { onSelect(MaterialSourceOverride.NATIVE) } }
         if (availability.lawnicons) item { SheetChoice("Lawnicons", selected = selected == MaterialSourceOverride.LAWNICONS) { onSelect(MaterialSourceOverride.LAWNICONS) } }
         if (availability.aosp) item { SheetChoice("Android 自动单色", selected = selected == MaterialSourceOverride.AOSP_FORCE) { onSelect(MaterialSourceOverride.AOSP_FORCE) } }
-        item { SheetChoice("保留原图", selected = selected == MaterialSourceOverride.KEEP) { onSelect(MaterialSourceOverride.KEEP) } }
+        item { SheetChoice("手动选择原图", "保留应用原图，不使用生成图标", selected = selected == MaterialSourceOverride.KEEP) { onSelect(MaterialSourceOverride.KEEP) } }
     }
 }
 
@@ -402,7 +402,7 @@ private fun materialSourceLabel(source: MonetGlyphSource?): String = when (sourc
     MonetGlyphSource.LAWNICONS_PACKAGE,
     MonetGlyphSource.LAWNICONS_ALIAS -> "Lawnicons"
     MonetGlyphSource.AOSP_FORCED_MONOCHROME -> "Android 自动单色"
-    MonetGlyphSource.MANUAL_KEEP -> "保留原图"
+    MonetGlyphSource.MANUAL_KEEP -> "手动选择原图"
     null -> "尚未生成"
     else -> "不可用"
 }
@@ -413,7 +413,7 @@ internal fun materialColorModeLabel(mode: MaterialColorMode): String = when (mod
     MaterialColorMode.CUSTOM -> "自定义"
 }
 
-private fun shapeLabel(shape: IconShape): String = when (shape) {
+internal fun shapeLabel(shape: IconShape): String = when (shape) {
     IconShape.SYSTEM -> "系统"
     IconShape.HYPEROS -> "HyperOS"
     IconShape.CIRCLE -> "圆形"

@@ -1,6 +1,7 @@
 package com.wikiglobal.iconconverter.ui
 
 import android.graphics.drawable.Drawable
+import com.wikiglobal.iconconverter.hyperos.MaterialSourceOverride
 import com.wikiglobal.iconconverter.model.IconAssignmentType
 import com.wikiglobal.iconconverter.model.IconEffects
 import com.wikiglobal.iconconverter.model.IconEntry
@@ -81,5 +82,44 @@ class WorkbenchPresentationTest {
         assertEquals(listOf(rows[1]), rows.filterWorkbenchApps("EXAMPLE.MESS"))
         assertTrue(rows.filterWorkbenchApps("unexpected").isEmpty())
         assertEquals(2, rows.size)
+    }
+
+    @Test fun unifiedUnmatchedCountsCoverBothModesAndKeepIsNotAMiss() {
+        val a = match(label = "相机", id = "example.camera")
+        val b = match(label = "时钟", id = "example.clock")
+        val keyA = componentPreviewKey("example.camera", "Launcher")
+        val keyB = componentPreviewKey("example.clock", "Launcher")
+        assertEquals(1, packUnmatchedCount(listOf(a, b), setOf(keyA)))
+        assertEquals(0, packUnmatchedCount(listOf(a, b), setOf(keyA, keyB)))
+        assertEquals(1, materialUnmatchedCount(listOf(a, b), setOf(keyA), emptyMap()))
+        assertEquals(0, materialUnmatchedCount(listOf(a, b), setOf(keyA), mapOf(keyB to MaterialSourceOverride.KEEP)))
+        assertEquals(1, materialUnmatchedCount(listOf(a, b), setOf(keyA), mapOf(keyB to MaterialSourceOverride.LAWNICONS)))
+    }
+
+    @Test fun materialUnmatchedReasonDistinguishesManualKeepAndUnavailable() {
+        assertEquals("手动选择原图", materialUnmatchedReason(false, MaterialSourceOverride.KEEP, false))
+        assertEquals("手动来源", materialUnmatchedReason(false, MaterialSourceOverride.NATIVE, true))
+        assertEquals("已生成", materialUnmatchedReason(true, MaterialSourceOverride.AUTO, true))
+        assertEquals("资源不可用", materialUnmatchedReason(false, MaterialSourceOverride.AUTO, false))
+        assertEquals("未匹配", materialUnmatchedReason(false, MaterialSourceOverride.AUTO, true))
+    }
+
+    @Test fun keywordAndUnmatchedFilterCombineWithoutChangingTotals() {
+        val rows = listOf(match(), match(label = "Messages", id = "example.messages"))
+        val unmatchedIds = setOf("example.messages")
+        val isUnmatched: (com.wikiglobal.iconconverter.model.IconMatch) -> Boolean = { it.app.packageName in unmatchedIds }
+        assertEquals(rows, rows.filterWorkbenchApps("", unmatchedOnly = false, isUnmatched))
+        assertEquals(listOf(rows[1]), rows.filterWorkbenchApps("", unmatchedOnly = true, isUnmatched))
+        assertEquals(emptyList<Any>(), rows.filterWorkbenchApps("相机", unmatchedOnly = true, isUnmatched))
+        assertEquals(listOf(rows[0]), rows.filterWorkbenchApps("相机", unmatchedOnly = false, isUnmatched))
+        assertEquals(2, rows.size)
+    }
+
+    @Test fun applyActionUsesOneUserFacingLabelForBothRootStates() {
+        val state = ConverterUiState(loading = false, iconPack = pack, matches = listOf(match()))
+        assertEquals("应用到桌面", workbenchAction(state)?.label)
+        assertEquals(WorkbenchActionKind.CHECK_ROOT, workbenchAction(state)?.kind)
+        assertEquals("应用到桌面", workbenchAction(state.copy(rootAvailable = true))?.label)
+        assertEquals(WorkbenchActionKind.APPLY, workbenchAction(state.copy(rootAvailable = true))?.kind)
     }
 }

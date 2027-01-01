@@ -5,6 +5,8 @@
 - 新增图标视觉尺寸归一化（SIZE-02）：图标包 legacy/线稿/全出血素材按可见轮廓与包级中位缩放，逐图安全限幅、居中、防裁切；预览与应用共用同一几何。
 - adaptive 与 Material You 采用统一外框缩放，保持 108/72/66 层语义与 glyph 相对比例。
 - K90 实测（100% 档）：Arcticons 中位 R 0.951、设置/相机 ≥0.97；Meeye、Nothing Adaptive、Material You 外接框 0.984（R≈1.0）；三档漂移 ≤3.6pp（单图标 5.5pp 为小尺寸取整边界）。
+- Desktop Studio V2.1 界面：顶部品牌图标与字标、「桌面预览」标题与右上搜索、统一 action chips（未匹配 N / 管理图标包或配色设置 / 图标形状）、移除逐格未匹配标记、图标包与 Material You 统一「未匹配 N」聚合筛选与详情原因、主按钮统一「应用到桌面」、Apple 浅色新令牌。
+- 应用自身启动图标改为 Android adaptive icon（前景/背景分离，兼容旧版 fallback）。
 - 沿用 v1.0.2 起专用正式签名，版本号递增。
 
 ## v1.0.4（25）

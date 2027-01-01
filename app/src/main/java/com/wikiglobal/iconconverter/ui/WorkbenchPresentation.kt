@@ -2,6 +2,7 @@ package com.wikiglobal.iconconverter.ui
 
 import com.wikiglobal.iconconverter.model.IconAssignmentType
 import com.wikiglobal.iconconverter.model.IconMatch
+import com.wikiglobal.iconconverter.hyperos.MaterialSourceOverride
 import com.wikiglobal.iconconverter.model.MatchStatus
 
 internal enum class WorkbenchActionKind { GENERATE, CHECK_ROOT, APPLY }
@@ -35,8 +36,9 @@ internal fun workbenchAction(state: ConverterUiState): WorkbenchAction? {
         isPack && state.matchedCount == 0 -> "没有可应用的匹配图标"
         else -> null
     }
-    return if (state.rootAvailable) WorkbenchAction(WorkbenchActionKind.APPLY, "应用并重启桌面", unavailable)
-    else WorkbenchAction(WorkbenchActionKind.CHECK_ROOT, "检查 Root 并继续", unavailable)
+    // User-facing purpose label; Root check/confirmation still happens before any privileged write.
+    return if (state.rootAvailable) WorkbenchAction(WorkbenchActionKind.APPLY, "应用到桌面", unavailable)
+    else WorkbenchAction(WorkbenchActionKind.CHECK_ROOT, "应用到桌面", unavailable)
 }
 
 internal enum class PackPreviewStatus(val label: String, val accented: Boolean = false) {
@@ -63,11 +65,41 @@ internal fun workbenchColumns(widthDp: Int, fontScale: Float): Int = when {
     else -> 3
 }
 
-internal fun List<IconMatch>.filterWorkbenchApps(query: String): List<IconMatch> {
+internal fun List<IconMatch>.filterWorkbenchApps(query: String): List<IconMatch> =
+    filterWorkbenchApps(query, unmatchedOnly = false) { true }
+
+/** DS-03: one aggregate count per mode = components without a converted icon (KEEP is a manual choice, not a miss). */
+internal fun packUnmatchedCount(matches: List<IconMatch>, targetKeys: Set<String>): Int =
+    matches.count { componentPreviewKey(it.app.packageName, it.app.launcherActivity) !in targetKeys }
+
+internal fun materialUnmatchedCount(
+    matches: List<IconMatch>,
+    generatedKeys: Set<String>,
+    overrides: Map<String, MaterialSourceOverride>,
+): Int = matches.count { match ->
+    val key = componentPreviewKey(match.app.packageName, match.app.launcherActivity)
+    key !in generatedKeys && overrides[key] != MaterialSourceOverride.KEEP
+}
+
+internal fun materialUnmatchedReason(generated: Boolean, override: MaterialSourceOverride, available: Boolean): String = when {
+    override == MaterialSourceOverride.KEEP -> "手动选择原图"
+    override != MaterialSourceOverride.AUTO -> "手动来源"
+    generated -> "已生成"
+    !available -> "资源不可用"
+    else -> "未匹配"
+}
+
+/** Keyword search and the unified "未匹配 N" filter combine without changing the aggregate totals. */
+internal fun List<IconMatch>.filterWorkbenchApps(
+    query: String,
+    unmatchedOnly: Boolean,
+    isUnmatched: (IconMatch) -> Boolean,
+): List<IconMatch> {
     val term = query.trim()
-    if (term.isEmpty()) return this
+    if (term.isEmpty() && !unmatchedOnly) return this
     return filter { match ->
         val app = match.app
-        app.label.contains(term, ignoreCase = true) || app.packageName.contains(term, ignoreCase = true)
+        val matchesQuery = term.isEmpty() || app.label.contains(term, ignoreCase = true) || app.packageName.contains(term, ignoreCase = true)
+        matchesQuery && (!unmatchedOnly || isUnmatched(match))
     }
 }

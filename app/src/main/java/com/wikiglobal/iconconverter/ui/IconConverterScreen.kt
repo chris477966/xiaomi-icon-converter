@@ -22,6 +22,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -31,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.wikiglobal.iconconverter.R
 import com.wikiglobal.iconconverter.hyperos.IconPackStyle
 import com.wikiglobal.iconconverter.hyperos.MaterialSourceOverride
 import com.wikiglobal.iconconverter.hyperos.MaterialStyle
@@ -222,6 +224,12 @@ internal fun WorkspaceHeader(settings: Boolean, onBack: () -> Unit, onSettings: 
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (settings) IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回工作台") }
+        if (!settings) Icon(
+            painterResource(R.drawable.ic_launcher),
+            contentDescription = null,
+            modifier = Modifier.padding(end = 8.dp).size(28.dp).clip(RoundedCornerShape(8.dp)),
+            tint = Color.Unspecified,
+        )
         Text(
             if (settings) "设置" else "HyperIcon",
             Modifier.weight(1f).semantics { heading() },
