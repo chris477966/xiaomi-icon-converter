@@ -911,6 +911,33 @@ class IconConverterViewModel(application: Application) : AndroidViewModel(applic
         _uiState.value = if (result.isSuccess) _uiState.value.copy(themeOperationRunning = false, message = if (verifiedOnly) "已确认原主题，备份已保留" else if (restarted) "原主题已恢复，桌面已重启" else "原主题已恢复，未确认桌面重启，请在设置中重试") else _uiState.value.copy(themeOperationRunning = false, message = result.exceptionOrNull()?.message ?: "恢复失败")
     }
 
+    /**
+     * If the user restored the system theme outside this tool (for example through the system theme
+     * app) while we still had an applied record, clear the stale record and refresh the launcher icon
+     * cache once on the next foreground, so the desktop stops showing the previous icon pack.
+     */
+    fun reconcileExternalRestore() = viewModelScope.launch {
+        val recordedMode = activeThemeModeStore.get()
+        val recordedSession = backupManager.currentSession()
+        if (recordedMode == ActiveThemeMode.NONE && recordedSession?.lastInstalledSha256 == null) return@launch
+        if (_uiState.value.themeOperationRunning) return@launch
+        val restored = withContext(Dispatchers.IO) {
+            if (!rootExecutor.isRootAvailable()) return@withContext false
+            val active = rootExecutor.inspect(SuThemeRootExecutor.ACTIVE_ICONS)
+            val absent = active == null && rootExecutor.overlayAbsent()
+            if (!absent) return@withContext false
+            // Read-only verification clears the stale session; no theme files are written.
+            runCatching { backupManager.restore() }
+            true
+        }
+        if (!restored) return@launch
+        val refreshed = withContext(Dispatchers.IO) { rootExecutor.refreshIconCache() }
+        activeThemeModeStore.set(ActiveThemeMode.NONE)
+        _uiState.update {
+            it.copy(message = if (refreshed.success) "检测到系统已恢复默认图标，已自动刷新图标缓存" else "检测到系统已恢复默认图标，但刷新图标缓存失败")
+        }
+    }
+
     fun refreshIconCache() = themeOperation {
         _uiState.value = _uiState.value.copy(themeOperationRunning = true, message = null)
         val result = withContext(Dispatchers.IO) { rootExecutor.refreshIconCache() }

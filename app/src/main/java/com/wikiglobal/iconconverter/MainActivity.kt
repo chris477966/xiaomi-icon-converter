@@ -72,5 +72,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         // Preview-only palette reconciliation. This never asks for Root or applies a theme.
         viewModel.refreshSystemMonetPreviewIfChanged()
+        // One-shot: if the user restored the theme outside the app, refresh the launcher icon cache.
+        viewModel.reconcileExternalRestore()
     }
 }
