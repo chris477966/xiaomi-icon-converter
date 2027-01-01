@@ -69,6 +69,8 @@ import com.wikiglobal.iconconverter.model.XiaomiIconEntry
 import com.wikiglobal.iconconverter.parser.IconPackParser
 import com.wikiglobal.iconconverter.renderer.IconRenderer
 import com.wikiglobal.iconconverter.renderer.AdaptiveIconPackRenderer
+import com.wikiglobal.iconconverter.renderer.IconAlphaAnalyzer
+import com.wikiglobal.iconconverter.renderer.IconVisualProfile
 import com.wikiglobal.iconconverter.hyperos.IconShape
 import com.wikiglobal.iconconverter.repository.InstalledAppsRepository
 import com.wikiglobal.iconconverter.autoadapt.ActiveThemeMode
@@ -719,15 +721,33 @@ class IconConverterViewModel(application: Application) : AndroidViewModel(applic
     }
 
     /** Runs once after app/pack changes; no Lazy item may load or rasterize a Drawable. */
+    /** SIZE-02 experimental profile: 0.95 initial target, not a locked release default. */
+    private val iconVisualProfile = IconVisualProfile.DEFAULT
+
+    /**
+     * Deterministic pack-level visual scale sampled from up to 16 matched drawables. Preview and apply
+     * call this on the same matches, so both render with identical normalization geometry.
+     */
+    private fun iconPackVisualScale(matches: List<IconMatch>, packs: Map<String, IconPack>, fallback: IconPack?): Float {
+        val sample = ArrayList<android.graphics.drawable.Drawable>(16)
+        for (match in matches) {
+            if (sample.size >= 16) break
+            val source = packs[match.sourceIconPackId] ?: fallback ?: continue
+            source.loadMatchedDrawable(match)?.let { sample += it }
+        }
+        return if (sample.isEmpty()) 1f else IconAlphaAnalyzer.packScaleFor(sample, iconVisualProfile)
+    }
+
     private fun prepareIconPackPreviews(matches: List<IconMatch>, pack: IconPack?, shape: IconShape, packs: Map<String, IconPack> = emptyMap()): IconPackPreviewBitmaps {
         val original = linkedMapOf<String, android.graphics.Bitmap>()
         val target = linkedMapOf<String, android.graphics.Bitmap>()
+        val visualScale = iconPackVisualScale(matches, packs, pack)
         matches.forEach { match ->
             val key = componentPreviewKey(match.app.packageName, match.app.launcherActivity)
             original[key] = PreviewBitmapPipeline.rasterizeIcon(match.app.originalIcon)
             val sourcePack = packs[match.sourceIconPackId] ?: pack
             sourcePack?.loadMatchedDrawable(match)
-                ?.let { target[key] = AdaptiveIconPackRenderer.renderBitmap(it, shape, PreviewBitmapPipeline.ICON_PACK_PREVIEW_SIZE) }
+                ?.let { target[key] = AdaptiveIconPackRenderer.renderBitmap(it, shape, PreviewBitmapPipeline.ICON_PACK_PREVIEW_SIZE, null, iconVisualProfile, visualScale) }
         }
         return IconPackPreviewBitmaps(original, target)
     }
@@ -790,9 +810,11 @@ class IconConverterViewModel(application: Application) : AndroidViewModel(applic
             val session = backupManager.ensureOriginalBackup("UNKNOWN", "UNKNOWN").getOrThrow()
             val base = session.backup // Full apply always starts from the managed original, never the last transformed archive.
             val profile = HyperOsThemeProfileDetector.detect(base)
+            val packMap = state.iconPacks.associateBy { it.id }
+            val visualScale = iconPackVisualScale(state.matches, packMap, pack)
             val rendered = state.matches.filter { it.drawableName != null && it.status != MatchStatus.CONFLICT }.mapNotNull { match ->
-                val sourcePack = state.iconPacks.firstOrNull { it.id == match.sourceIconPackId } ?: pack
-                sourcePack.loadMatchedDrawable(match)?.let { drawable -> Triple(match, requireNotNull(match.drawableName), AdaptiveIconPackRenderer.renderPng(drawable, state.iconPackStyle.shape, profile.staticIconSize)) }
+                val sourcePack = packMap[match.sourceIconPackId] ?: pack
+                sourcePack.loadMatchedDrawable(match)?.let { drawable -> Triple(match, requireNotNull(match.drawableName), AdaptiveIconPackRenderer.renderPng(drawable, state.iconPackStyle.shape, profile.staticIconSize, null, iconVisualProfile, visualScale)) }
             }
             val plan = themedReplacements(base, rendered.map { it.first to it.third })
             check(plan.entryConflicts.isEmpty()) { "ENTRY_CONFLICT: ${plan.entryConflicts.joinToString { it.entryName }}" }
