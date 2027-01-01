@@ -191,6 +191,20 @@ class ThemeBackupManagerTest {
         assertEquals(StockModeChange.ACTIVE, f.store.load()?.stockModeChange)
     }
 
+    @Test fun reassertCustomModeRestoresFlagOnlyWhenOwnedOverlayRemains() {
+        val f = defaults()
+        f.state = IconMode.STOCK
+        f.applyIcons()
+        f.state = IconMode.STOCK // system Theme app reset the flag
+        assertTrue(f.manager().reassertCustomMode())
+        assertEquals(IconMode.CUSTOM, f.state)
+        assertEquals(StockModeChange.ACTIVE, f.store.load()?.stockModeChange)
+        f.state = IconMode.STOCK
+        f.overlay = f.overlay!!.copy(sha256 = "external")
+        assertTrue(!f.manager().reassertCustomMode())
+        assertEquals(IconMode.STOCK, f.state)
+    }
+
     private class DefaultFixture {
         val dir = Files.createTempDirectory("missing-overlay").toFile()
         val stock = File(dir, "stock.zip")

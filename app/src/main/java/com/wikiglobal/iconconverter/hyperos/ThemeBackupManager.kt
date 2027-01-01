@@ -233,6 +233,27 @@ class ThemeBackupManager(private val filesDir: File, private val root: ThemeRoot
         throw ThemeRollbackException(RollbackOutcome.RESTORED, "${failure.message}，已恢复原主题和图标状态", failure)
     }
 
+    /**
+     * Foreground recovery for the verified K90 icon-state handoff: the system Theme app can reset
+     * is_default_icon to 0 while our verified overlay is still the active archive. Re-assert the
+     * custom state only when that archive is still the one this session installed.
+     */
+    fun reassertCustomMode(): Boolean = runCatching {
+        val session = store.load() ?: return@runCatching false
+        if (session.stockModeChange != StockModeChange.ACTIVE) return@runCatching false
+        if (root.iconMode() == IconMode.CUSTOM) return@runCatching true
+        val active = root.inspect(SuThemeRootExecutor.ACTIVE_ICONS) ?: return@runCatching false
+        val installedSha = session.lastInstalledSha256 ?: return@runCatching false
+        val owned = active.sha256 == installedSha &&
+            (session.installedIdentity == null || active.identity == session.installedIdentity)
+        if (!owned || root.iconMode() != IconMode.STOCK) return@runCatching false
+        store.save(session.copy(stockModeChange = StockModeChange.APPLYING))
+        val healed = root.changeVerifiedMode(true, session.original.copy(sha256 = installedSha, identity = session.installedIdentity)) &&
+            root.iconMode() == IconMode.CUSTOM
+        store.save(session)
+        healed
+    }.getOrDefault(false)
+
     private fun releaseStockMode(session: ThemeSession, file: ThemeFileMetadata) {
         val phase = session.stockModeChange ?: return
         val current = root.iconMode()

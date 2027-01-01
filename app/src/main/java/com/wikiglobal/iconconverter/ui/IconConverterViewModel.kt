@@ -921,20 +921,28 @@ class IconConverterViewModel(application: Application) : AndroidViewModel(applic
         val recordedSession = backupManager.currentSession()
         if (recordedMode == ActiveThemeMode.NONE && recordedSession?.lastInstalledSha256 == null) return@launch
         if (_uiState.value.themeOperationRunning) return@launch
-        val restored = withContext(Dispatchers.IO) {
-            if (!rootExecutor.isRootAvailable()) return@withContext false
+        val outcome = withContext(Dispatchers.IO) {
+            if (!rootExecutor.isRootAvailable()) return@withContext 0
             val active = rootExecutor.inspect(SuThemeRootExecutor.ACTIVE_ICONS)
             val absent = active == null && rootExecutor.overlayAbsent()
-            if (!absent) return@withContext false
-            // Read-only verification clears the stale session; no theme files are written.
-            runCatching { backupManager.restore() }
-            true
+            if (absent) {
+                // Read-only verification clears the stale session; no theme files are written.
+                runCatching { backupManager.restore() }
+                val refreshed = rootExecutor.refreshIconCache()
+                activeThemeModeStore.set(ActiveThemeMode.NONE)
+                return@withContext if (refreshed.success) 1 else 2
+            }
+            // Overlay still installed: the system Theme app may have reset is_default_icon to 0,
+            // which brings back the rectangle-to-rounded icon animation jump on K90.
+            if (backupManager.reassertCustomMode()) {
+                rootExecutor.refreshIconCache()
+                3
+            } else 0
         }
-        if (!restored) return@launch
-        val refreshed = withContext(Dispatchers.IO) { rootExecutor.refreshIconCache() }
-        activeThemeModeStore.set(ActiveThemeMode.NONE)
-        _uiState.update {
-            it.copy(message = if (refreshed.success) "检测到系统已恢复默认图标，已自动刷新图标缓存" else "检测到系统已恢复默认图标，但刷新图标缓存失败")
+        when (outcome) {
+            1 -> _uiState.update { it.copy(message = "检测到系统已恢复默认图标，已自动刷新图标缓存") }
+            2 -> _uiState.update { it.copy(message = "检测到系统已恢复默认图标，但刷新图标缓存失败") }
+            3 -> _uiState.update { it.copy(message = "检测到系统图标状态被重置，已自动恢复自定义图标状态") }
         }
     }
 
