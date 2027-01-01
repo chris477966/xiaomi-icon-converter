@@ -58,7 +58,9 @@ private fun WorkbenchSheet(dismiss: () -> Unit, content: @Composable ColumnScope
 
 @Composable
 private fun sheetContentModifier() =
-    Modifier.fillMaxWidth().heightIn(max = (LocalConfiguration.current.screenHeightDp * .82f).dp)
+    Modifier.fillMaxWidth()
+        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+        .heightIn(max = (LocalConfiguration.current.screenHeightDp * .82f).dp)
 
 @Composable
 private fun SheetTitle(title: String) {
@@ -212,14 +214,19 @@ internal fun IconPickerSheet(
                 state.iconSearchResults,
                 key = { "entry:${it.iconPackId}:${it.resourceType}/${it.resourceName}:${it.resourceIdentifier}" },
             ) { entry ->
-                IconEntryTile(entry, pickerPack, choose)
+                val samePack = match?.sourceIconPackId == null || match.sourceIconPackId == entry.iconPackId
+                val selected = match != null && samePack && (
+                    (match.resourceIdentifier != 0 && match.resourceIdentifier == entry.resourceIdentifier) ||
+                        match.drawableName == entry.resourceName
+                    )
+                IconEntryTile(entry, pickerPack, selected, choose)
             }
         }
     }
 }
 
 @Composable
-private fun IconEntryTile(entry: IconEntry, pack: IconPack?, choose: (IconEntry) -> Unit) {
+private fun IconEntryTile(entry: IconEntry, pack: IconPack?, selected: Boolean, choose: (IconEntry) -> Unit) {
     val bitmap by produceState<Bitmap?>(null, entry, pack) {
         value = withContext(Dispatchers.IO) {
             pack?.let { source ->
@@ -233,6 +240,7 @@ private fun IconEntryTile(entry: IconEntry, pack: IconPack?, choose: (IconEntry)
         bitmap = bitmap,
         status = entry.mappedPackageNames.firstOrNull()?.substringAfterLast('.'),
         iconSize = 52.dp,
+        selected = selected,
     ) { choose(entry) }
 }
 

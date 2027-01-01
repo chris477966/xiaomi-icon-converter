@@ -121,7 +121,14 @@ fun IconConverterScreen(
                 }
             }
         },
-        snackbarHost = { SnackbarHost(snackbar) },
+        snackbarHost = {
+            // Without a bottom bar the snackbar would otherwise sit under the system navigation area.
+            SnackbarHost(
+                snackbar,
+                modifier = if (showActionBar) Modifier
+                else Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)),
+            )
+        },
         bottomBar = {
             if (showActionBar && action != null) {
                 WorkbenchActionBar(action) {

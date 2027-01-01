@@ -21,7 +21,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.border
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
@@ -512,6 +514,7 @@ internal fun WorkbenchPreviewTile(
     enabled: Boolean = true,
     iconSize: Dp = 64.dp,
     announcedStatus: String? = status,
+    selected: Boolean = false,
     onClick: () -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
@@ -521,38 +524,52 @@ internal fun WorkbenchPreviewTile(
         animationSpec = spring(dampingRatio = 0.85f, stiffness = 600f),
         label = "tilePress",
     )
-    Column(
-        Modifier.fillMaxWidth()
-            .padding(horizontal = 2.dp, vertical = 2.dp)
-            .graphicsLayer { scaleX = scale; scaleY = scale }
-            .clip(WorkbenchControlShape)
-            .clickable(
-                interactionSource = interaction,
-                indication = LocalIndication.current,
-                enabled = enabled,
-                role = Role.Button,
-                onClickLabel = "选择图标",
-                onClick = onClick,
-            )
-            .semantics(mergeDescendants = true) {
-                announcedStatus?.let { contentDescription = "$label，$it" }
-            }
-            .padding(vertical = 4.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-        RealIcon(bitmap, null, iconSize)
-        Text(
-            label, maxLines = 2, overflow = TextOverflow.Ellipsis,
-            style = MaterialTheme.typography.labelMedium,
-            textAlign = TextAlign.Center,
-        )
-        status?.let {
+    val outline = if (selected) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, WorkbenchControlShape) else Modifier
+    Box(Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 2.dp)) {
+        Column(
+            Modifier.fillMaxWidth()
+                .graphicsLayer { scaleX = scale; scaleY = scale }
+                .clip(WorkbenchControlShape)
+                .then(outline)
+                .clickable(
+                    interactionSource = interaction,
+                    indication = LocalIndication.current,
+                    enabled = enabled,
+                    role = Role.Button,
+                    onClickLabel = "选择图标",
+                    onClick = onClick,
+                )
+                .semantics(mergeDescendants = true) {
+                    val state = announcedStatus
+                    when {
+                        selected && state != null -> contentDescription = "$label，$state，当前使用"
+                        selected -> contentDescription = "$label，当前使用"
+                        state != null -> contentDescription = "$label，$state"
+                    }
+                }
+                .padding(vertical = 4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            RealIcon(bitmap, null, iconSize)
             Text(
-                it, style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.Center, maxLines = 1,
-                color = if (accented) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                label, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.labelMedium,
+                textAlign = TextAlign.Center,
             )
+            status?.let {
+                Text(
+                    it, style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.Center, maxLines = 1,
+                    color = if (accented) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
+        if (selected) Icon(
+            Icons.Default.CheckCircle,
+            contentDescription = null,
+            modifier = Modifier.align(Alignment.TopEnd).padding(2.dp).size(18.dp),
+            tint = MaterialTheme.colorScheme.primary,
+        )
     }
 }
 
