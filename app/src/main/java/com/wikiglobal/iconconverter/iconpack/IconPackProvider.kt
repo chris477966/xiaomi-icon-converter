@@ -8,6 +8,7 @@ import com.wikiglobal.iconconverter.model.IconEntry
 import com.wikiglobal.iconconverter.model.IconMatch
 import com.wikiglobal.iconconverter.model.IconPack
 import com.wikiglobal.iconconverter.model.InstalledApp
+import com.wikiglobal.iconconverter.parser.IconPackIndexCache
 import com.wikiglobal.iconconverter.parser.IconPackParser
 import java.io.File
 import java.io.FileInputStream
@@ -99,7 +100,7 @@ class IconPackProvider(private val context: Context,
                 val fileSignature = sha256(file)
                 val cachedEntries = runCatching {
                     if (signature.isBlank() || item.optInt("indexVersion") != 2) null
-                    else readEntries(item.getJSONArray("entries"), id).takeIf { it.isNotEmpty() }
+                    else readEntries(item.getJSONArray("entries"), id).takeIf { IconPackIndexCache.validEntries(it, id) }
                 }.getOrNull()
                 // Reuse validated catalog entries only for the exact APK bytes they were built from;
                 // otherwise rebuild the index from the APK.
