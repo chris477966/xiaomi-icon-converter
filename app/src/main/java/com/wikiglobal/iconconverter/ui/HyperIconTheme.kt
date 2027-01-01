@@ -37,7 +37,7 @@ private val AppleLightColors = lightColorScheme(
     onSurfaceVariant = Color(0xFF636366),
     outline = Color(0xFFC7C7CC),
     outlineVariant = Color(0xFFD8D8DC),
-    error = Color(0xFFFF3B30),
+    error = Color(0xFFBA221A),
     onError = Color.White,
 )
 
@@ -58,8 +58,8 @@ private val AppleDarkColors = darkColorScheme(
     onSurfaceVariant = Color(0xFFAEAEB2),
     outline = Color(0xFF636366),
     outlineVariant = Color(0xFF3A3A3C),
-    error = Color(0xFFFF453A),
-    onError = Color.White,
+    error = Color(0xFFFF8177),
+    onError = Color(0xFF5F0700),
 )
 
 private val AppleTypography = Typography(
@@ -116,7 +116,7 @@ private val AppleTypography = Typography(
     labelMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Medium,
-        fontSize = 12.sp,
+        fontSize = 13.sp,
         lineHeight = 16.sp,
     ),
     labelSmall = TextStyle(
