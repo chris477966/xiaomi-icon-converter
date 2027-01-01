@@ -68,6 +68,7 @@ fun IconConverterScreen(
     onRestoreAutomatic: (String) -> Unit,
     onSetActivePack: (String) -> Unit,
     onDeletePack: (String) -> Unit,
+    onRebuildCatalog: () -> Unit,
     onGenerate: () -> Unit,
     onCheckHyperOs: () -> Unit,
     onExportReport: () -> Unit,
@@ -144,6 +145,7 @@ fun IconConverterScreen(
                 exportRoutes = onExportRouteReport,
                 setAutoAdapt = onAutoAdaptEnabled,
                 exportAutoAdapt = onExportAutoAdaptReport,
+                rebuildCatalog = onRebuildCatalog,
             )
         } else {
             Box(Modifier.padding(padding).fillMaxSize()) {
@@ -947,6 +949,7 @@ private fun SystemToolsScreen(
     exportRoutes: () -> Unit,
     setAutoAdapt: (Boolean) -> Unit = {},
     exportAutoAdapt: () -> Unit = {},
+    rebuildCatalog: () -> Unit = {},
 ) = LazyColumn(
     modifier.fillMaxSize(),
     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
@@ -970,8 +973,23 @@ private fun SystemToolsScreen(
             }
         }
     }
-    if (state.packIssues.isNotEmpty()) item {
-        Text("部分图标包未加载，请重新导入对应 APK。")
+    if (state.catalogDamaged) item {
+        var confirm by remember { mutableStateOf(false) }
+        Column {
+            Text("图标包目录损坏", style = MaterialTheme.typography.titleMedium)
+            Text("请先重建本地目录，再导入或删除图标包。", style = MaterialTheme.typography.bodySmall)
+            TextButton({ confirm = true }, enabled = !state.loading && !state.themeOperationRunning) { Text("重建图标包目录") }
+        }
+        if (confirm) AlertDialog(
+            onDismissRequest = { confirm = false },
+            title = { Text("重建图标包目录？") },
+            text = { Text("先备份损坏的目录，再扫描应用内的 APK。同包名优先使用最新有效文件。若没有有效文件，将建立空目录供重新导入。原文件、手动映射和当前选择都会保留。") },
+            confirmButton = { TextButton({ confirm = false; rebuildCatalog() }) { Text("备份并重建") } },
+            dismissButton = { TextButton({ confirm = false }) { Text("取消") } }
+        )
+    }
+    if (!state.catalogDamaged && state.packIssues.isNotEmpty()) item {
+        Text("部分图标包需要检查，请按需重新导入。")
         state.packIssues.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
     }
     item {

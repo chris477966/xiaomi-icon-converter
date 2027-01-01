@@ -14,16 +14,19 @@ class VerifiedThemeRootTest {
         return try {
             archive.writeText("proposed")
             val executor = SuThemeRootExecutor { command ->
-                checkScript(command)
-                result
+                when {
+                    command.contains("PREPARED:") -> RootOperation(true, "PREPARED:254:222")
+                    command.contains("PUBLISHED:") -> result
+                    else -> RootOperation(true)
+                }.also { checkScript(command) }
             }
-            executor.replaceVerified(archive, previous.copy(identity = null), previous)
+            executor.publishVerified(archive, previous.copy(identity = null), previous) { assertEquals("254:222", it.identity) }
         } finally { archive.delete() }
     }
 
     @Test fun mutationCommandsAreStagingOnlyAndPublishIsGuarded() {
         var script = ""
-        val result = publish(RootOperation(true, "PUBLISHED:254:222")) { script = it }
+        val result = publish(RootOperation(true, "PUBLISHED:254:222")) { script += it + "\n" }
         val move = script.indexOf("mv ")
         assertTrue(move > 0)
         for (operation in listOf("chown ", "chmod ", "restorecon ", "chcon ")) {
@@ -63,11 +66,67 @@ class VerifiedThemeRootTest {
         }
     }
 
+    @Test fun journalFailureCleansUpWithoutPublishing() {
+        val archive = Files.createTempFile("theme", ".zip").toFile()
+        val events = mutableListOf<String>()
+        try {
+            archive.writeText("proposed")
+            val executor = SuThemeRootExecutor { command ->
+                when {
+                    command.contains("PREPARED:") -> {
+                        assertFalse(command.contains("ln "))
+                        assertFalse(command.contains("mv "))
+                        events += "prepare"
+                        RootOperation(true, "PREPARED:254:222")
+                    }
+                    command.startsWith("rm -f ") -> { events += "clean"; RootOperation(true) }
+                    else -> error("Unexpected publication")
+                }
+            }
+            val problem = runCatching {
+                executor.publishVerified(archive, previous, null) {
+                    events += "journal"
+                    assertEquals("254:222", it.identity)
+                    assertEquals(archive.length(), it.size)
+                    assertEquals(HyperOs3ThemePatcher.sha256(archive), it.sha256)
+                    error("journal full")
+                }
+            }.exceptionOrNull()
+            assertEquals("journal full", problem?.message)
+            assertEquals(listOf("prepare", "journal", "clean"), events)
+        } finally { archive.delete() }
+    }
+
+    @Test fun overlayPublicationOnlyAfterCallbackAndRevalidation() {
+        val archive = Files.createTempFile("theme", ".zip").toFile()
+        var recorded = false
+        var cleaned = false
+        try {
+            val executor = SuThemeRootExecutor { command ->
+                when {
+                    command.contains("PREPARED:") -> RootOperation(true, "PREPARED:254:222")
+                    command.contains("PUBLISHED:") -> {
+                        assertTrue(recorded)
+                        assertTrue(command.contains("ln "))
+                        assertTrue(command.substringBefore("ln ").contains("254:222"))
+                        RootOperation(true, "PUBLISHED:254:333")
+                    }
+                    else -> { cleaned = true; RootOperation(true) }
+                }
+            }
+            val result = executor.publishVerified(archive, previous, null) { recorded = true }
+            assertFalse(result.success)
+            assertTrue(result.targetMayHaveChanged)
+            assertNull(result.publishedIdentity)
+            assertTrue(cleaned)
+        } finally { archive.delete() }
+    }
+
     @Test fun missingIdentityNeverInvokesRoot() {
         var calls = 0
         val executor = SuThemeRootExecutor { calls++; RootOperation(true) }
         val unknown = previous.copy(identity = null)
-        assertFalse(executor.replaceVerified(File("unused"), previous, unknown).success)
+        assertFalse(executor.publishVerified(File("unused"), previous, unknown) { fail() }.success)
         assertFalse(executor.removeVerified(unknown))
         assertFalse(executor.changeVerifiedMode(true, unknown))
         assertEquals(0, calls)

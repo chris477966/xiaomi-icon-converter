@@ -39,6 +39,7 @@ class MainActivity : ComponentActivity() {
                         onRestoreAutomatic = viewModel::restoreAutomaticIcon,
                         onSetActivePack = viewModel::setActiveIconPack,
                         onDeletePack = viewModel::deleteIconPack,
+                        onRebuildCatalog = viewModel::rebuildCatalog,
                         onGenerate = { saveIcons.launch("icons") },
                         onCheckHyperOs = viewModel::checkHyperOsCompatibility,
                         onExportReport = { saveReport.launch("hyperos3-theme-report.txt") },

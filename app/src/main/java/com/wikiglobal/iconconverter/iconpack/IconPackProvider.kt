@@ -26,11 +26,15 @@ class IconPackProvider(private val context: Context,
     private val loaded = LinkedHashMap<String, IconPack>()
     private val catalogCache = LinkedHashMap<String, JSONObject>()
     private var catalogLoaded = false
+    private var cachedRaw: String? = null
+    val catalogDamaged: Boolean get() = !catalogLoaded
 
     private val failures = linkedMapOf<String, String>()
     val issues get() = failures.map { (id, reason) -> "$id · $reason" }
 
     @Synchronized fun import(uri: Uri): IconPack {
+        catalogArray()
+        check(catalogLoaded) { "图标包索引损坏，请在设置中重建目录" }
         root.mkdirs()
         val temp = File(root, "import-${System.nanoTime()}.tmp")
         try {
@@ -93,20 +97,70 @@ class IconPackProvider(private val context: Context,
     }
 
     fun loadedPacks(): List<IconPack> = loaded.values.toList()
-    fun activeId(): String? = catalog.getString("activeId", null)
+    fun activeId(): String? = catalog.all["activeId"] as? String
     fun setActiveId(id: String) { if (loaded.containsKey(id) || catalogArray().any { it.optString("id") == id }) catalog.edit().putString("activeId", id).apply() }
 
     @Synchronized fun delete(id: String) {
-        val previous = sourceFile(id)
-        check(catalogLoaded) { "目录损坏，已停止删除" }
-        val array = catalogArray().filterNot { it.optString("id") == id }
-        catalogCache.clear()
-        array.forEach { catalogCache[it.optString("id")] = it }
-        catalogLoaded = true
-        catalog.edit().putString("packs", JSONArray(array).toString()).apply()
+        val records = catalogArray()
+        check(catalogLoaded) { "目录损坏，已停止删除。请在设置中重建目录" }
+        val record = records.singleOrNull { it.optString("id") == id } ?: error("图标包不存在")
+        val previous = File(record.getString("path"))
+        check(isManagedApk(previous) && sha256(previous) == record.optString("signature")) {
+            "图标包文件已变化，已停止删除"
+        }
+        publish(records - record, cachedRaw, clearActive = activeId() == id)
         loaded.remove(id)
-        if (activeId() == id) catalog.edit().remove("activeId").apply()
-        if (previous?.parentFile == root) previous.delete()
+        failures.remove(id)
+        if (!previous.delete()) failures[id] = "已从目录移除，源文件未能删除"
+    }
+
+    private fun isManagedApk(file: File): Boolean =
+        file.parentFile == root && file.extension.equals("apk", true) &&
+            java.nio.file.Files.isRegularFile(file.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS) &&
+            !java.nio.file.Files.isSymbolicLink(root.toPath())
+
+    /** Explicit recovery only. Never erase APKs, assignments or the user's selected pack. */
+    @Synchronized fun rebuildCatalog(): List<IconPack> {
+        catalogArray()
+        check(!catalogLoaded) { "目录已恢复，无需重建" }
+        val damaged = catalog.all["packs"] ?: error("未找到损坏的目录")
+        val dir = File(context.filesDir, "catalog-backups")
+        check(dir.isDirectory || dir.mkdirs()) { "无法建立目录备份，未做更改" }
+        val backup = File.createTempFile("catalog-", ".bak", dir)
+        val bytes = damaged.toString().toByteArray()
+        backup.outputStream().use { it.write(bytes); it.fd.sync() }
+        check(backup.readBytes().contentEquals(bytes)) { "目录备份校验失败" }
+
+        val files = if (java.nio.file.Files.notExists(root.toPath())) emptyList() else
+            checkNotNull(root.listFiles()) { "图标包目录不可读" }.filter(::isManagedApk)
+                .sortedWith(compareByDescending<File> { it.lastModified() }.thenBy { it.name })
+        val restored = linkedMapOf<String, IconPack>()
+        val records = mutableListOf<JSONObject>()
+        val skipped = linkedMapOf<String, String>()
+        for (file in files) {
+            try {
+                val digest = sha256(file)
+                val pack = parse(file)
+                check(pack.id.isNotBlank() && pack.id == pack.packageName && pack.entries.isNotEmpty())
+                check(pack.entries.all { it.iconPackId == pack.id && it.resourceName.isNotBlank() })
+                val record = recordFor(pack, file)
+                check(isManagedApk(file) && digest == record.getString("signature"))
+                if (pack.id in restored) {
+                    skipped[file.name] = "同包名已采用较新的有效文件，保留此副本"
+                    continue
+                }
+                restored[pack.id] = pack
+                records += record
+            } catch (failure: Exception) {
+                skipped[file.name] = "无法校验，已保留原文件"
+            }
+        }
+        publish(records, damaged)
+        loaded.clear()
+        loaded.putAll(restored)
+        failures.clear()
+        failures.putAll(skipped)
+        return loadedPacks()
     }
 
     internal fun catalogSignature(id: String): String? =
@@ -116,7 +170,13 @@ class IconPackProvider(private val context: Context,
 
     private fun saveCatalog(pack: IconPack, file: File) {
         val next = catalogArray().filterNot { it.optString("id") == pack.id }.toMutableList()
-        val record = JSONObject().apply {
+        check(catalogLoaded) { "目录损坏，已停止写入" }
+        next += recordFor(pack, file)
+        publish(next, cachedRaw)
+    }
+
+    private fun recordFor(pack: IconPack, file: File): JSONObject =
+        JSONObject().apply {
             put("id", pack.id); put("packageName", pack.packageName); put("displayName", pack.displayName)
             put("versionName", pack.versionName); put("versionCode", pack.versionCode ?: JSONObject.NULL)
             put("path", file.absolutePath); put("signature", sha256(file))
@@ -129,16 +189,35 @@ class IconPackProvider(private val context: Context,
                 put("searchableKeywords", JSONArray(entry.searchableKeywords.toList()))
             } }))
         }
-        check(catalogLoaded) { "目录损坏，已停止写入" }
-        next += record
-        val old = catalog.getString("packs", null)
-        if (!catalog.edit().putString("packs", JSONArray(next).toString()).commit()) {
-            catalog.edit().putString("packs", old).commit()
-            error("目录写入失败")
+
+    private fun publish(next: List<JSONObject>, expected: Any?, clearActive: Boolean = false) {
+        val encoded = JSONArray(next).toString()
+        synchronized(catalog) {
+            check(catalog.all["packs"] == expected) { "目录已变化，请重试" }
+            val active = activeId()
+            val edit = catalog.edit().putString("packs", encoded)
+            if (clearActive) edit.remove("activeId")
+            if (!edit.commit()) {
+                // A failed SharedPreferences commit may still update the in-memory map.
+                val rollback = catalog.edit()
+                when (expected) {
+                    null -> rollback.remove("packs")
+                    is String -> rollback.putString("packs", expected)
+                    is Int -> rollback.putInt("packs", expected)
+                    is Boolean -> rollback.putBoolean("packs", expected)
+                    is Long -> rollback.putLong("packs", expected)
+                    is Float -> rollback.putFloat("packs", expected)
+                    is Set<*> -> rollback.putStringSet("packs", expected.filterIsInstance<String>().toSet())
+                }
+                if (clearActive) rollback.putString("activeId", active)
+                rollback.commit()
+                error("目录写入失败，保留原文件")
+            }
+            catalogCache.clear()
+            next.forEach { catalogCache[it.getString("id")] = it }
+            cachedRaw = encoded
+            catalogLoaded = true
         }
-        catalogCache.clear()
-        next.forEach { catalogCache[it.optString("id")] = it }
-        catalogLoaded = true
     }
 
     private fun readEntries(array: JSONArray, fallbackPackId: String): List<IconEntry> = (0 until array.length()).mapNotNull { index ->
@@ -155,18 +234,26 @@ class IconPackProvider(private val context: Context,
         }.getOrNull()
     }
     private fun JSONArray?.toStringSet(): Set<String> = if (this == null) emptySet() else (0 until length()).mapNotNull { optString(it).takeIf(String::isNotBlank) }.toSet()
-    private fun catalogArray(): List<JSONObject> = runCatching {
-        if (!catalogLoaded) {
+    @Synchronized private fun catalogArray(): List<JSONObject> = try {
+        val raw = catalog.getString("packs", null)
+        if (!catalogLoaded || raw != cachedRaw) {
             catalogCache.clear()
-            val array = JSONArray(catalog.getString("packs", "[]"))
+            val array = JSONArray(raw ?: "[]")
             for (index in 0 until array.length()) {
-                val item = array.optJSONObject(index) ?: continue
-                catalogCache[item.optString("id")] = item
+                val item = array.getJSONObject(index)
+                val id = item.getString("id")
+                check(id.isNotBlank() && id !in catalogCache)
+                catalogCache[id] = item
             }
+            cachedRaw = raw
             catalogLoaded = true
         }
         catalogCache.values.toList()
-    }.getOrDefault(emptyList())
+    } catch (failure: Exception) {
+        catalogLoaded = false
+        catalogCache.clear()
+        emptyList()
+    }
     private fun safe(value: String) = value.replace(Regex("[^A-Za-z0-9._-]"), "_")
     private fun sha256(file: File): String = MessageDigest.getInstance("SHA-256").digest(file.readBytes()).joinToString("") { "%02x".format(it) }
 }

@@ -37,13 +37,13 @@ class ThemeBackupManagerTest {
     }
     @Test fun `restore refuses externally changed theme`() {
         val dir = Files.createTempDirectory("theme-guard").toFile(); val source = File(dir, "source").apply { writeBytes(byteArrayOf(1)) }; val fake = FakeRoot(source); val store = MemoryStore()
-        val session = ThemeSession(source, fake.metadata(), lastInstalledSha256 = "managed"); store.save(session); fake.currentSha = "external"
+        val session = ThemeSession(source, fake.metadata(), lastInstalledSha256 = "managed", installedIdentity = "253:2"); store.save(session); fake.currentSha = "external"
         val result = ThemeBackupManager(dir, fake, store).restore()
         assertTrue(result.isFailure); assertTrue(result.exceptionOrNull()!!.message!!.contains("本工具之外")); assertEquals(0, fake.atomicWrites)
     }
     @Test fun `pre install external theme is refused before any atomic write`() {
         val dir = Files.createTempDirectory("theme-preinstall").toFile(); val source = File(dir, "source").apply { writeBytes(byteArrayOf(5)) }; val fake = FakeRoot(source); val store = MemoryStore()
-        store.save(ThemeSession(source, fake.metadata().copy(sha256 = "original"), lastInstalledSha256 = "installed")); fake.currentSha = "external"
+        store.save(ThemeSession(source, fake.metadata().copy(sha256 = "original"), lastInstalledSha256 = "installed", installedIdentity = "253:2")); fake.currentSha = "external"
         val result = ThemeBackupManager(dir, fake, store).install(source, "p", "m", null)
         assertTrue(result.isFailure); assertTrue(result.exceptionOrNull()!!.message!!.contains("已停止应用")); assertEquals(0, fake.atomicWrites)
     }
@@ -77,7 +77,7 @@ class ThemeBackupManagerTest {
         val manager = ThemeBackupManager(dir, fake, MemoryStore())
         val original = manager.ensureOriginalBackup("OS", "Launcher").getOrThrow()
         assertTrue(manager.install(patched, "pack", "MATERIAL", null).isFailure)
-        assertEquals(original.original, fake.inspect(SuThemeRootExecutor.ACTIVE_ICONS))
+        assertEquals(original.original.copy(identity = "253:11"), fake.inspect(SuThemeRootExecutor.ACTIVE_ICONS))
     }
     @Test fun `INSTALL_OPERATION_FAILURE_POSTCONDITION_PASS`() {
         val fixture = fixture("install-operation-warning")
@@ -94,7 +94,7 @@ class ThemeBackupManagerTest {
         val result = fixture.manager.install(fixture.patched, "pack", "MATERIAL", null)
         assertTrue(result.isFailure)
         assertTrue(result.exceptionOrNull()!!.message!!.contains("ROLLBACK_SUCCEEDED_WITH_OPERATION_WARNING"))
-        assertEquals(fixture.session.original, fixture.fake.inspect(SuThemeRootExecutor.ACTIVE_ICONS))
+        assertEquals(fixture.session.original.copy(identity = "253:11"), fixture.fake.inspect(SuThemeRootExecutor.ACTIVE_ICONS))
     }
     @Test fun `RESTORECON_SUCCESS_CONTEXT_MATCH_PASS`() {
         val fixture = fixture("restorecon-success")
@@ -135,7 +135,7 @@ class ThemeBackupManagerTest {
         assertEquals(RollbackOutcome.RESTORED, (failure as ThemeRollbackException).outcome)
         assertTrue(!applied)
         assertEquals(null, f.store.load()!!.lastInstalledSha256)
-        assertEquals(f.session.original, f.fake.metadata())
+        assertEquals(f.session.original.copy(identity = "253:12"), f.fake.metadata())
     }
 
     @Test fun rollbackFailureInvalidatesAuditButKeepsRecoveryBackup() {
@@ -168,6 +168,7 @@ class ThemeBackupManagerTest {
         var overlay: ThemeFileMetadata? = null
         var readable = true
         var corruptMode = false
+        var sequence = 10
         var removals = 0
         var recoveryMode = IconMode.UNREADABLE
         var state = IconMode.UNSUPPORTED
@@ -195,6 +196,15 @@ class ThemeBackupManagerTest {
                 assertEquals(SuThemeRootExecutor.DEFAULT_ICONS, source)
                 stock.copyTo(destination)
                 return RootOperation(true)
+            }
+            override fun publishVerified(localArchive: File, original: ThemeFileMetadata, expected: ThemeFileMetadata?,
+                beforePublish: (ThemeFileMetadata) -> Unit): RootOperation {
+                val staged = original.copy(identity = "254:${++sequence}", size = localArchive.length(),
+                    sha256 = HyperOs3ThemePatcher.sha256(localArchive))
+                beforePublish(staged)
+                check(overlay == expected)
+                overlay = null
+                return createOverlay(localArchive, staged).copy(publishedIdentity = staged.identity)
             }
             override fun createOverlay(localArchive: File, metadata: ThemeFileMetadata): RootOperation {
                 check(overlay == null)
@@ -245,6 +255,154 @@ class ThemeBackupManagerTest {
         assertTrue(f.install().isFailure)
         assertEquals(0, f.removals)
         assertEquals("254:1", f.store.load()!!.installedIdentity)
+    }
+
+    @Test fun r1InterruptedPublishAndRestoreOnBothBaselines() {
+        for (absent in listOf(true, false)) for (stop in listOf("before", "ready", "moved", "accepted", "recover", "foreign")) {
+            val f = defaults()
+            if (!absent) f.overlay = f.root.defaultOverlayMetadata()!!.copy(identity = "42:1")
+            val journal = object : ThemeSessionStore by f.store {
+                override fun save(session: ThemeSession) {
+                    if (stop == "accepted" && session.lastInstalledSha256 != null && !session.restoring) error("disk full")
+                    f.store.save(session)
+                }
+            }
+            var publications = 0
+            val root = object : ThemeRootExecutor by f.root {
+                override fun copySystemFileTo(source: String, destination: File): RootOperation {
+                    f.stock.copyTo(destination)
+                    return RootOperation(true)
+                }
+                override fun publishVerified(localArchive: File, original: ThemeFileMetadata, expected: ThemeFileMetadata?,
+                    beforePublish: (ThemeFileMetadata) -> Unit): RootOperation {
+                    if (stop == "before") error("prepare")
+                    val staged = original.copy(identity = "42:${10 + publications}", size = localArchive.length(),
+                        sha256 = HyperOs3ThemePatcher.sha256(localArchive))
+                    beforePublish(staged)
+                    val record = f.store.load()!!
+                    check(record.transactionId != null)
+                    assertEquals(staged.identity, if (record.restoring) record.restoreIdentity else record.pendingIdentity)
+                    if (stop == "ready") error("ready")
+                    assertEquals(expected, f.overlay)
+                    f.overlay = staged
+                    publications++
+                    if (stop in listOf("moved", "foreign") && publications == 1 || stop == "recover" && record.restoring) error("lost reply")
+                    return RootOperation(true, publishedIdentity = staged.identity)
+                }
+                override fun removeVerified(expected: ThemeFileMetadata): Boolean {
+                    check(f.overlay == expected)
+                    check(f.root.removeVerified(expected))
+                    if (stop == "recover") error("lost reply")
+                    return true
+                }
+            }
+            fun reopen() = ThemeBackupManager(f.dir, root, journal)
+            val result = reopen().install(f.patched, "p", "m", null)
+            assertEquals(stop == "recover", result.isSuccess)
+            val original = f.store.load()!!
+            if (stop == "foreign") {
+                f.overlay = f.overlay!!.copy(identity = "42:999")
+                assertTrue(reopen().restore().isFailure)
+                assertEquals("42:999", f.overlay!!.identity)
+                assertEquals(1, publications)
+                assertEquals(0, f.removals)
+                continue
+            }
+            if (stop == "recover") assertTrue(reopen().restore().isFailure)
+            reopen().restore().getOrThrow()
+            assertNull(f.store.load())
+            assertTrue(original.backup.exists())
+            assertEquals(if (absent) null else original.original.sha256, f.overlay?.sha256)
+            val writes = publications + f.removals
+            assertTrue(reopen().restore().isFailure)
+            assertEquals(writes, publications + f.removals)
+        }
+    }
+
+    @Test fun r1JournalReadbackFailurePreventsPublication() {
+        val f = defaults()
+        val stale = f.manager().ensureOriginalBackup("OS", "Home").getOrThrow()
+        val journal = object : ThemeSessionStore by f.store {
+            override fun load() = f.store.load()?.let { if (it.pendingIdentity != null) stale else it }
+        }
+        val result = ThemeBackupManager(f.dir, f.root, journal).install(f.patched, "p", "m", null)
+        assertTrue(result.isFailure)
+        assertNull(f.overlay)
+        assertTrue(f.store.load()?.pendingIdentity != null)
+        assertEquals(ThemeBackupManager.RestoreResult.VERIFIED_ONLY, f.manager().restore().getOrThrow())
+        assertEquals(0, f.removals)
+    }
+
+    @Test fun r2SupportedLauncherConfirmsStockWithoutWritingAndCanReapply() {
+        val f = defaults()
+        f.state = IconMode.STOCK
+        f.applyIcons()
+        val session = f.store.load()!!
+        f.overlay = null
+        for (state in listOf(IconMode.CUSTOM, IconMode.OTHER, IconMode.UNREADABLE)) {
+            f.state = state
+            assertTrue(f.manager().restore().isFailure)
+        }
+        f.state = IconMode.STOCK
+        f.readable = false
+        assertTrue(f.manager().restore().isFailure)
+        f.readable = true
+        session.backup.writeText("damaged")
+        assertTrue(f.manager().restore().isFailure)
+        f.stock.copyTo(session.backup, overwrite = true)
+        assertEquals(session, f.store.load())
+        assertEquals(ThemeBackupManager.RestoreResult.VERIFIED_ONLY, f.manager().restore().getOrThrow())
+        assertEquals(1, f.writes)
+        assertEquals(0, f.removals)
+        assertNull(f.store.load())
+        f.applyIcons()
+        f.manager().restore().getOrThrow()
+        assertEquals(1, f.removals)
+        assertTrue(session.backup.exists())
+    }
+
+    @Test fun r3AndR4NeitherLegacyFormatCanAdoptAnUnverifiedInode() {
+        for (stock in listOf(false, true)) {
+            val f = defaults()
+            val original = f.root.defaultOverlayMetadata()!!
+            val digest = HyperOs3ThemePatcher.sha256(f.patched)
+            val body = """originallyAbsent=$stock
+backup=${f.stock.absolutePath}
+sha=${original.sha256}
+size=${original.size}
+uid=6101
+gid=6101
+mode=644
+context=${original.selinuxContext}
+installed=$digest
+palette=original
+hyperOsVersion=OS4.0
+launcherVersion=test
+"""
+            val signed = "transactionId=\npendingSha=\nrestoring=false\n$body"
+            val raw = if (stock) "stockModeChange=ACTIVE\n$body" else "checksum=${HyperOs3ThemePatcher.sha256(signed.toByteArray())}\n$signed"
+            val file = File(f.dir, "session").apply { writeText(raw) }
+            f.state = IconMode.CUSTOM
+            for (inode in listOf("42:1", "42:2")) {
+                f.overlay = original.copy(identity = inode, sha256 = digest, size = f.patched.length())
+                assertTrue(f.install().isFailure)
+                assertTrue(runCatching { f.applyIcons() }.isFailure)
+                assertTrue(f.manager().restore().isFailure)
+                assertTrue(f.manager().rebaseToCurrentTheme("OS","Home").isFailure)
+                assertEquals(raw, file.readText())
+                assertEquals(inode, f.overlay?.identity)
+                assertEquals(10, f.sequence)
+            }
+            f.store.save(f.store.load()!!)
+            assertTrue(f.store.load()!!.legacy)
+            assertNull(f.store.load()!!.installedIdentity)
+            assertTrue(f.manager().restore().isFailure)
+            f.overlay = if (stock) null else original.copy(identity = "42:99")
+            f.state = IconMode.STOCK
+            assertEquals(ThemeBackupManager.RestoreResult.VERIFIED_ONLY, f.manager().restore().getOrThrow())
+            assertEquals(0, f.writes + f.removals)
+            assertTrue(f.stock.isFile)
+        }
     }
 
     private fun defaults() = DefaultFixture().also { archive(it.stock, "stock"); archive(it.patched, "custom") }
@@ -393,8 +551,9 @@ class ThemeBackupManagerTest {
     @Test fun failedPublishDoesNotClaimIdenticalExternalOverlay() {
         val f = defaults()
         val competing = object : ThemeRootExecutor by f.root {
-            override fun createOverlay(localArchive: File, metadata: ThemeFileMetadata): RootOperation {
-                f.overlay = metadata.copy(sha256 = HyperOs3ThemePatcher.sha256(localArchive))
+            override fun publishVerified(localArchive: File, original: ThemeFileMetadata, expected: ThemeFileMetadata?,
+                beforePublish: (ThemeFileMetadata) -> Unit): RootOperation {
+                f.overlay = original.copy(sha256 = HyperOs3ThemePatcher.sha256(localArchive))
                 return RootOperation(false, "already exists", RootOperationFailure.MV_FAIL)
             }
         }
@@ -484,6 +643,8 @@ class ThemeBackupManagerTest {
         val f = fixture("archive-commit")
         f.store.save(f.session.copy(transactionId = "test", pendingSha = HyperOs3ThemePatcher.sha256(f.patched)))
         f.fake.replace(f.patched.readBytes())
+        f.fake.currentMetadata = f.fake.currentMetadata.copy(identity = "253:2")
+        f.store.save(f.store.load()!!.copy(pendingIdentity = "253:2", pendingSize = f.patched.length()))
         f.manager.restore().getOrThrow()
         assertEquals(f.session.original.sha256, f.fake.currentSha)
         assertEquals(1, f.fake.atomicWrites)
@@ -509,7 +670,7 @@ class ThemeBackupManagerTest {
     private class MemoryStore : ThemeSessionStore { var value: ThemeSession? = null; override fun load() = value; override fun save(session: ThemeSession) { value = session }; override fun clear() { value = null } }
     private class FakeRoot(private val source: File) : ThemeRootExecutor {
         var currentSha = HyperOs3ThemePatcher.sha256(source); var atomicWrites = 0
-        var currentMetadata = ThemeFileMetadata(currentSha, source.length(), 6101,6101,"755","u:object_r:theme_data_file:s0")
+        var currentMetadata = ThemeFileMetadata(currentSha, source.length(), 6101,6101,"755","u:object_r:theme_data_file:s0", "253:1")
         var mutateNextInstall: ((ThemeFileMetadata) -> ThemeFileMetadata)? = null
         val atomicResults = mutableListOf<RootOperation>()
         fun metadata() = currentMetadata.copy(sha256 = currentSha)
@@ -517,6 +678,14 @@ class ThemeBackupManagerTest {
         override fun inspect(path: String) = metadata().copy(sha256 = currentSha)
         fun replace(bytes: ByteArray) { source.writeBytes(bytes); currentSha = HyperOs3ThemePatcher.sha256(source); currentMetadata = currentMetadata.copy(sha256 = currentSha, size = source.length()) }
         override fun copySystemFileTo(source: String, destination: File) = runCatching { destination.parentFile?.mkdirs(); this.source.copyTo(destination, overwrite = true); RootOperation(true) }.getOrElse { RootOperation(false) }
+        override fun publishVerified(localArchive: File, original: ThemeFileMetadata, expected: ThemeFileMetadata?,
+            beforePublish: (ThemeFileMetadata) -> Unit): RootOperation {
+            val staged = original.copy(identity = "253:${atomicWrites + 10}", size = localArchive.length(),
+                sha256 = HyperOs3ThemePatcher.sha256(localArchive))
+            beforePublish(staged)
+            check(metadata() == expected)
+            return atomicInstall(localArchive, SuThemeRootExecutor.ACTIVE_ICONS, staged).copy(publishedIdentity = staged.identity)
+        }
         override fun atomicInstall(localArchive: File, target: String, original: ThemeFileMetadata): RootOperation {
             atomicWrites++
             currentSha = HyperOs3ThemePatcher.sha256(localArchive)

@@ -54,6 +54,8 @@ interface ThemeRootExecutor {
     fun readModeForRecovery(): IconMode = iconMode()
     fun changeVerifiedMode(custom: Boolean, expected: ThemeFileMetadata): Boolean =
         changeIconMode(custom, expected.sha256)
+    fun publishVerified(localArchive: File, original: ThemeFileMetadata, expected: ThemeFileMetadata?,
+        beforePublish: (ThemeFileMetadata) -> Unit): RootOperation = error("未实现两阶段提交")
     fun replaceVerified(localArchive: File, original: ThemeFileMetadata, expected: ThemeFileMetadata): RootOperation =
         replaceOwned(localArchive, original, expected.sha256)
     fun removeVerified(expected: ThemeFileMetadata): Boolean = removeOverlay(expected.sha256)
@@ -153,23 +155,16 @@ class SuThemeRootExecutor internal constructor(private val simulate: ((String) -
         """.trimIndent()).success && overlayAbsent()
     }
 
-    override fun createOverlay(localArchive: File, metadata: ThemeFileMetadata) =
-        installArchive(localArchive, metadata, null)
-
-    override fun atomicInstall(localArchive: File, target: String, original: ThemeFileMetadata): RootOperation {
-        require(target == ACTIVE_ICONS)
-        return replaceVerified(localArchive, original, original)
-    }
+    // Real writes always require a durable, caller-provided prepare step.
+    override fun atomicInstall(localArchive: File, target: String, original: ThemeFileMetadata) =
+        RootOperation(false, "需要两阶段提交", RootOperationFailure.MV_FAIL)
 
     override fun replaceOwned(localArchive: File, original: ThemeFileMetadata, expectedSha: String) =
-        RootOperation(false, "缺少活动归档身份", RootOperationFailure.MV_FAIL)
+        RootOperation(false, "需要两阶段提交", RootOperationFailure.MV_FAIL)
 
-    override fun replaceVerified(localArchive: File, original: ThemeFileMetadata, expected: ThemeFileMetadata): RootOperation {
-        if (!valid(expected)) return RootOperation(false, "无法确认活动归档身份", RootOperationFailure.MV_FAIL)
-        return installArchive(localArchive, original, expected)
-    }
-
-    private fun installArchive(localArchive: File, original: ThemeFileMetadata, expected: ThemeFileMetadata?): RootOperation {
+    override fun publishVerified(localArchive: File, original: ThemeFileMetadata, expected: ThemeFileMetadata?,
+        beforePublish: (ThemeFileMetadata) -> Unit): RootOperation {
+        if (expected != null && !valid(expected)) return RootOperation(false, "无法确认活动归档身份", RootOperationFailure.MV_FAIL)
         val prepared = original.copy(sha256 = HyperOs3ThemePatcher.sha256(localArchive), size = localArchive.length())
         if (!validMetadata(prepared)) return RootOperation(false, "无法确认原始归档元数据", RootOperationFailure.COPY_FAIL)
         // A private directory on the same filesystem prevents reuse of an interrupted hard link.
@@ -183,7 +178,7 @@ class SuThemeRootExecutor internal constructor(private val simulate: ((String) -
             // Android shell provides no compare-and-swap rename. Keep this gap minimal.
             "${matches(ACTIVE_ICONS, expected)} && mv $staged $ACTIVE_ICONS"
         }
-        val result = run("""
+        val stage = run("""
             umask 077
             mkdir $directory || { echo ROOT_FAILURE:COPY_FAIL; exit 1; }
             trap 'rm -f $staged; rmdir $directory' EXIT
@@ -198,16 +193,39 @@ class SuThemeRootExecutor internal constructor(private val simulate: ((String) -
             fi
             ${matches(staged, prepared, inode)} || { echo ROOT_FAILURE:STAGED_SHA_FAIL; exit 1; }
             if [ "${'$'}restorecon_status" -ne 0 ]; then echo ROOT_WARNING:RESTORECON_NONZERO_BUT_CONTEXT_VALID; fi
-            $publish || { echo ROOT_FAILURE:MV_FAIL; exit 1; }
-            echo "PUBLISHED:${'$'}inode"
-            sync
-            ${matches(ACTIVE_ICONS, prepared, inode)} || { echo ROOT_FAILURE:POST_INSTALL_METADATA_MISMATCH; exit 1; }
+            echo "PREPARED:${'$'}inode"
+            trap - EXIT
         """.trimIndent())
-        val published = result.message.lineSequence().filter { it.startsWith("PUBLISHED:") }
-            .singleOrNull()?.removePrefix("PUBLISHED:")?.takeIf { it.matches(identityPattern) }
-        return result.copy(success = result.success && published != null,
-            targetMayHaveChanged = !result.success && published != null, publishedIdentity = published)
+        if (!stage.success) return stage
+        try {
+            val identity = marker(stage.message, "PREPARED:")
+                ?: return RootOperation(false, "无法确认暂存文件身份", RootOperationFailure.STAGED_SHA_FAIL)
+            val verified = prepared.copy(identity = identity)
+            // Nothing touches the active file until the owner has durably journalled this inode.
+            beforePublish(verified)
+            val result = run("""
+                ${matches(staged, verified)} || { echo ROOT_FAILURE:STAGED_SHA_FAIL; exit 1; }
+                $publish || { echo ROOT_FAILURE:MV_FAIL; exit 1; }
+                echo "PUBLISHED:$identity"
+                sync
+                ${matches(ACTIVE_ICONS, verified)} || { echo ROOT_FAILURE:POST_INSTALL_METADATA_MISMATCH; exit 1; }
+            """.trimIndent())
+            val published = marker(result.message, "PUBLISHED:")?.takeIf { it == identity }
+            val success = result.success && published != null
+            return result.copy(success = success,
+                warnings = stage.warnings + result.warnings,
+                targetMayHaveChanged = !success && result.failure !in setOf(
+                    RootOperationFailure.STAGED_SHA_FAIL, RootOperationFailure.MV_FAIL),
+                publishedIdentity = published)
+        } finally {
+            run("rm -f $staged; rmdir $directory")
+        }
     }
+
+    private fun marker(output: String, prefix: String): String? =
+        output.lineSequence().filter { it.startsWith(prefix) }.singleOrNull()
+            ?.removePrefix(prefix)?.takeIf { it.matches(identityPattern) }
+
     /** User-triggered only. This never force-stops Launcher. */
     override fun refreshIconCache(): RootOperation = run("am broadcast -a miui.intent.action.THEME_CHANGED")
     /** Current user only. HyperOS usually rebinds Home immediately after force-stop. */

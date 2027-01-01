@@ -20,7 +20,9 @@ data class ThemeSession(
     val stockModeChange: StockModeChange? = null,
     val installedIdentity: String? = null,
     val pendingIdentity: String? = null,
-    val legacy: Boolean = false
+    val legacy: Boolean = false,
+    val pendingSize: Long? = null,
+    val restoreIdentity: String? = null
 )
 sealed class ThemeOwnershipState {
     data object Unmanaged : ThemeOwnershipState()
@@ -55,13 +57,17 @@ class FileThemeSessionStore(private val file: File) : ThemeSessionStore {
         ThemeSession(backup, original, values["installed"].orEmpty().ifBlank { null }, values["palette"].orEmpty().ifBlank { null }, values["hyperOsVersion"] ?: "UNKNOWN", values["launcherVersion"] ?: "UNKNOWN", values.getValue("originallyAbsent").toBooleanStrict(),
             values["pendingSha"]?.ifBlank { null }, values["restoring"] == "true", values["transactionId"]?.ifBlank { null },
             values["stockModeChange"]?.takeIf { it.isNotEmpty() }?.let(StockModeChange::valueOf),
-            values["installedIdentity"]?.ifBlank { null }, values["pendingIdentity"]?.ifBlank { null }, schema == null)
+            values["installedIdentity"]?.ifBlank { null }, values["pendingIdentity"]?.ifBlank { null }, schema == null || values["legacy"]?.toBooleanStrict() == true,
+            values["pendingSize"]?.ifBlank { null }?.toLong(), values["restoreIdentity"]?.ifBlank { null })
     }.getOrNull()
     override fun save(session: ThemeSession) {
         file.parentFile?.mkdirs()
         val body = with(session) {
             listOf(
                 "schema=1",
+                "legacy=$legacy",
+                "pendingSize=${pendingSize ?: ""}",
+                "restoreIdentity=${restoreIdentity.orEmpty()}",
                 "originalIdentity=${original.identity.orEmpty()}",
                 "installedIdentity=${installedIdentity.orEmpty()}",
                 "pendingIdentity=${pendingIdentity.orEmpty()}",
@@ -91,6 +97,7 @@ class FileThemeSessionStore(private val file: File) : ThemeSessionStore {
                 it.fd.sync()
             }
             java.nio.file.Files.move(tmp.toPath(), file.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+            java.nio.channels.FileChannel.open(file.absoluteFile.parentFile!!.toPath(), java.nio.file.StandardOpenOption.READ).use { it.force(true) }
         } finally { tmp.delete() }
     }
     override fun clear() { java.nio.file.Files.deleteIfExists(file.toPath()) }
@@ -107,22 +114,47 @@ class ThemeBackupManager(private val filesDir: File, private val root: ThemeRoot
     fun recoveryNotice(): String? {
         if (store.damaged()) return "主题记录损坏或版本不兼容，已保留备份并停止写入"
         val session = store.load() ?: return null
+        if (session.unverified()) return guidance(session)
         return if (session.transactionId != null || session.stockModeChange in listOf(StockModeChange.APPLYING, StockModeChange.RESTORING)) "上次主题操作中断，请手动恢复主题。若已外部换主题，请保留当前主题。" else null
     }
 
+    private fun ThemeSession.unverified() = legacy ||
+        (lastInstalledSha256 != null && installedIdentity == null) ||
+        (!originallyAbsent && original.identity == null)
+
+    private fun guidance(session: ThemeSession) = "旧版图标身份未验证，已保留备份。可保持现状，或到主题壁纸 → 混搭 → 图标恢复" +
+        (if (session.originallyAbsent) "系统默认" else "原第三方图标") + "后返回点击恢复主题核验"
+
     private fun ThemeSession.owns(current: ThemeFileMetadata): Boolean {
-        val matching = (current.sha256 == lastInstalledSha256 && current.identity == installedIdentity) ||
-            (current.sha256 == pendingSha && current.identity == pendingIdentity)
-        if (matching) return true
-        // Legacy sessions have no inode. Require full metadata and a verified backup on explicit restore.
-        return legacy && current.sha256 in listOf(lastInstalledSha256, pendingSha) &&
-            ThemeMetadataVerifier.compare(current.sha256, original, current).allMatch
+        if (unverified() || current.identity == null) return false
+        return (current.sha256 == lastInstalledSha256 && current.identity == installedIdentity) ||
+            (current.sha256 == pendingSha && current.identity == pendingIdentity && (pendingSize == null || current.size == pendingSize))
+    }
+
+    // The root executor keeps the staged inode private until the journal survives a read-back.
+    private fun publish(file: File, expected: ThemeFileMetadata?, txn: ThemeSession): RootOperation {
+        val digest = if (txn.restoring) txn.original.sha256 else requireNotNull(txn.pendingSha)
+        var staged: ThemeFileMetadata? = null
+        val result = root.publishVerified(file, txn.original, expected) { candidate ->
+            check(staged == null && candidate.identity?.matches(Regex("[0-9]+:[0-9]+")) == true &&
+                candidate.identity != expected?.identity && candidate.size == file.length() &&
+                ThemeMetadataVerifier.compare(digest, txn.original, candidate).allMatch)
+            val ready = if (txn.restoring) txn.copy(restoreIdentity = candidate.identity)
+                else txn.copy(pendingIdentity = candidate.identity, pendingSize = candidate.size)
+            store.save(ready)
+            check(store.load() == ready) { "无法核验待提交记录，未发布主题" }
+            staged = candidate
+        }
+        if (result.success || result.publishedIdentity != null) {
+            check(staged != null && result.publishedIdentity == staged?.identity) { "发布身份异常，已保留恢复记录" }
+        }
+        return result
     }
 
     fun ownershipState(): ThemeOwnershipState {
         if (store.damaged()) return ThemeOwnershipState.ExternalChanged
         val session = store.load() ?: return ThemeOwnershipState.Unmanaged
-        if (session.transactionId != null) return ThemeOwnershipState.ExternalChanged
+        if (session.unverified() || session.transactionId != null) return ThemeOwnershipState.ExternalChanged
         val current = root.inspect(SuThemeRootExecutor.ACTIVE_ICONS)
         if (session.originallyAbsent) return when {
             current == null && session.lastInstalledSha256 == null && root.overlayAbsent() -> ThemeOwnershipState.ManagedOriginal
@@ -212,6 +244,7 @@ class ThemeBackupManager(private val filesDir: File, private val root: ThemeRoot
 
     fun install(patched: File, iconPack: String, mode: String, paletteHash: String?, hyperOsVersion: String = "UNKNOWN", launcherVersion: String = "UNKNOWN", foreground: Boolean = false): Result<ThemeSession> = runCatching {
         val session = store.load() ?: ensureOriginalBackup(hyperOsVersion, launcherVersion).getOrThrow()
+        check(!session.unverified()) { guidance(session) }
         if (session.stockModeChange != null) {
             check(session.stockModeChange == StockModeChange.ACTIVE && root.iconMode() == IconMode.CUSTOM) {
                 "系统图标状态已变化或操作未完成，请检查后恢复主题"
@@ -228,12 +261,10 @@ class ThemeBackupManager(private val filesDir: File, private val root: ThemeRoot
         if (!creating) check(prior != null && (session.owns(prior) ||
             (session.lastInstalledSha256 == null && prior.sha256 == session.original.sha256 &&
                 prior.identity == session.original.identity))) { "原主题已变化，未写入" }
-        val pending = session.copy(pendingSha = patchedSha, installedIdentity = prior?.identity,
+        val pending = session.copy(pendingSha = patchedSha, pendingIdentity = null, pendingSize = null,
             transactionId = java.util.UUID.randomUUID().toString())
         store.save(pending)
-        val result = if (session.originallyAbsent && session.lastInstalledSha256 == null)
-            root.createOverlay(patched, session.original)
-        else root.replaceVerified(patched, session.original, requireNotNull(prior))
+        val result = publish(patched, if (creating) null else requireNotNull(prior), pending)
         // A competing writer may publish byte-identical data before our guarded move.
         // A known pre-publication failure must revoke the pending digest even then.
         if (!result.success && !result.targetMayHaveChanged && result.failure in setOf(
@@ -246,12 +277,13 @@ class ThemeBackupManager(private val filesDir: File, private val root: ThemeRoot
         // The system's inspected postcondition is authoritative. A recoverable root
         // warning (notably restorecon's exit code) cannot override five exact matches.
         val installed = root.inspect(SuThemeRootExecutor.ACTIVE_ICONS)
-        val published = pending.copy(pendingIdentity = result.publishedIdentity)
-        if (result.publishedIdentity != null) store.save(published)
-        check(installed?.identity == result.publishedIdentity) { "提交后图标文件归属变化，拒绝覆盖或回滚，请检查主题" }
+        val published = requireNotNull(store.load())
+        check(result.publishedIdentity != null && published.transactionId == pending.transactionId &&
+            published.pendingIdentity == result.publishedIdentity && installed?.identity == result.publishedIdentity &&
+            installed.size == published.pendingSize) { "提交后图标文件归属变化，拒绝覆盖或回滚，请检查主题" }
         val diff = ThemeMetadataVerifier.compare(patchedSha, session.original, installed)
         if (diff.allMatch && (result.success || result.targetMayHaveChanged || !session.originallyAbsent)) {
-            val committed = session.copy(lastInstalledSha256 = patchedSha, paletteHash = paletteHash, installedIdentity = installed?.identity, legacy = false)
+            val committed = session.copy(lastInstalledSha256 = patchedSha, paletteHash = paletteHash, installedIdentity = installed.identity)
             try {
                 store.save(committed)
             } catch (failure: Exception) {
@@ -264,15 +296,9 @@ class ThemeBackupManager(private val filesDir: File, private val root: ThemeRoot
             invalidateApplied()
             throw ThemeRollbackException(RollbackOutcome.UNKNOWN, "后台更新校验失败，请在设置中检查并恢复主题")
         }
-        if (installed?.sha256 == patchedSha && (result.success || result.targetMayHaveChanged)) rollbackAfterInstallFailure(published, diff.copy(expected = diff.expected.copy(sha256 = patchedSha)), result.failure)
-        val unchanged = if (session.originallyAbsent && session.lastInstalledSha256 == null)
-            root.overlayAbsent() else installed?.sha256 == (session.lastInstalledSha256 ?: session.original.sha256)
-        if (unchanged) store.save(session)
-        else {
-            invalidateApplied()
-            error("无法确认写入结果，请先检查系统主题，原始备份已保留")
-        }
-        error("${result.failure?.name ?: "ROOT_INSTALL_FAIL"}: ${result.message}")
+        if (installed.sha256 == patchedSha && (result.success || result.targetMayHaveChanged)) rollbackAfterInstallFailure(published, diff.copy(expected = diff.expected.copy(sha256 = patchedSha)), result.failure)
+        invalidateApplied()
+        error("无法确认写入结果，请先检查系统主题，原始备份已保留")
     }
 
     /** Performs exactly one restore attempt; atomicInstall itself never recurses into rollback. */
@@ -303,58 +329,64 @@ class ThemeBackupManager(private val filesDir: File, private val root: ThemeRoot
             store.clear()
             throw ThemeRollbackException(RollbackOutcome.RESTORED, "ROLLBACK_SUCCEEDED: 已恢复系统默认图标")
         }
-        val rollback = root.replaceVerified(session.backup, session.original, written)
+        val rollback = publish(session.backup, written, recovery)
         val restored = root.inspect(SuThemeRootExecutor.ACTIVE_ICONS)
         val restoredDiff = ThemeMetadataVerifier.compare(session.original.sha256, session.original, restored)
-        if (!restoredDiff.allMatch || restored?.identity != rollback.publishedIdentity) {
+        if (!restoredDiff.allMatch || rollback.publishedIdentity == null || restored?.identity != rollback.publishedIdentity) {
             throw ThemeRollbackException(RollbackOutcome.UNKNOWN, "ROLLBACK_FAILED:\nrootFailure=${rollback.failure ?: rootFailure}\n${ThemeMetadataVerifier.diagnostic(restoredDiff)}")
         }
         val installDetail = rootFailure?.let { "installRootFailure=$it\n" }.orEmpty()
         val status = if (rollback.success) "ROLLBACK_SUCCEEDED" else "ROLLBACK_SUCCEEDED_WITH_OPERATION_WARNING"
         val rollbackDetail = if (rollback.success) "" else "rootFailure=${rollback.failure}\n"
-        store.save(session.copy(original = requireNotNull(restored), lastInstalledSha256 = null, paletteHash = null, installedIdentity = null, transactionId = null, pendingSha = null, pendingIdentity = null, restoring = false))
+        store.save(session.copy(original = requireNotNull(restored), lastInstalledSha256 = null, paletteHash = null, installedIdentity = null, transactionId = null, pendingSha = null, pendingIdentity = null, pendingSize = null, restoreIdentity = null, restoring = false))
         throw ThemeRollbackException(RollbackOutcome.RESTORED, "$status:\n$installDetail$rollbackDetail${ThemeMetadataVerifier.diagnostic(diff)}")
     }
-    fun restore(): Result<Unit> = runCatching {
+    enum class RestoreResult { VERIFIED_ONLY, CHANGED }
+
+    fun restore(): Result<RestoreResult> = runCatching {
         val session = store.load() ?: error(recoveryNotice() ?: "没有可恢复的主题备份")
+        check(session.backup.length() == session.original.size &&
+            HyperOs3ThemePatcher.sha256(session.backup) == session.original.sha256) { "主题备份已损坏，已保留恢复记录" }
         val observed = root.inspect(SuThemeRootExecutor.ACTIVE_ICONS)
-        if (session.stockModeChange != null && root.iconMode() == IconMode.UNSUPPORTED) {
-            check(session.originallyAbsent && observed == null && root.overlayAbsent() &&
-                root.readModeForRecovery() == IconMode.STOCK &&
-                HyperOs3ThemePatcher.sha256(session.backup) == session.original.sha256) {
-                "桌面版本未验证。请到主题壁纸 → 混搭 → 图标应用系统默认，再返回此处点击恢复主题核验。备份已保留"
-            }
+        val mode = if (session.stockModeChange != null) root.iconMode() else null
+        val unsupported = mode == IconMode.UNSUPPORTED
+        val original = when {
+            session.originallyAbsent -> observed == null && root.overlayAbsent() &&
+                (mode == null || mode == IconMode.STOCK || (unsupported && root.readModeForRecovery() == IconMode.STOCK))
+            session.stockModeChange != null || observed == null -> false
+            else -> observed.size == session.original.size &&
+                ThemeMetadataVerifier.compare(session.original.sha256, session.original, observed).allMatch &&
+                (session.unverified() || (session.transactionId != null && observed.identity != null &&
+                    (observed.identity == session.original.identity ||
+                        (session.restoring && observed.identity == session.restoreIdentity))))
+        }
+        // Explicit confirmation of the original state never grants ownership of a legacy inode.
+        if (original && (session.transactionId != null || session.unverified() || mode != null)) {
+            File(session.backup.parentFile, "verified-restore.txt").appendText("${Instant.now()} ${session.original.sha256} verified-only\n")
             store.clear()
-            return@runCatching
+            return@runCatching RestoreResult.VERIFIED_ONLY
         }
-        if (session.transactionId != null) {
-            val original = if (session.originallyAbsent) observed == null && root.overlayAbsent()
-                else ThemeMetadataVerifier.compare(session.original.sha256, session.original, observed).allMatch
-            if (original) {
-                check(session.stockModeChange == null || root.iconMode() == IconMode.STOCK) { "无法确认原系统图标状态，保留恢复记录" }
-                store.clear()
-                return@runCatching
-            }
+        check(!session.unverified()) { guidance(session) }
+        check(!unsupported && observed != null) {
+            "无法确认当前主题。请到主题壁纸 → 混搭 → 图标恢复原图标，再返回点击恢复主题核验。备份已保留"
         }
-        val current = observed ?: error("无法核实当前主题，保留备份")
+        val current = observed
         check(session.owns(current)) {
             "系统图标主题已在本工具之外发生变化。为避免覆盖当前主题，自动恢复已停止。"
         }
-        check(HyperOs3ThemePatcher.sha256(session.backup) == session.original.sha256) { "主题备份已损坏" }
-        val recovery = session.copy(restoring = true,
-            installedIdentity = if (current.sha256 == session.lastInstalledSha256) current.identity else session.installedIdentity,
-            pendingIdentity = if (current.sha256 == session.pendingSha) current.identity else session.pendingIdentity,
+        val recovery = session.copy(restoring = true, restoreIdentity = null,
             transactionId = java.util.UUID.randomUUID().toString())
         store.save(recovery)
         if (session.originallyAbsent) {
             releaseStockMode(recovery, current)
             check(root.removeVerified(current)) { "主题已变化，未移除图标覆盖" }
             store.clear()
-            return@runCatching
+            return@runCatching RestoreResult.CHANGED
         }
-        val result = root.replaceVerified(session.backup, session.original, current)
+        val result = publish(session.backup, current, recovery)
         val restored = root.inspect(SuThemeRootExecutor.ACTIVE_ICONS)
-        check(restored?.identity == result.publishedIdentity && ThemeMetadataVerifier.compare(session.original.sha256, session.original, restored).allMatch) { "Restore verification failed" }
+        check(result.publishedIdentity != null && restored?.identity == result.publishedIdentity && ThemeMetadataVerifier.compare(session.original.sha256, session.original, restored).allMatch) { "Restore verification failed" }
         store.clear()
+        RestoreResult.CHANGED
     }
 }

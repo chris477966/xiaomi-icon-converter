@@ -1,4 +1,5 @@
 package com.wikiglobal.iconconverter.ui
+import com.wikiglobal.iconconverter.hyperos.ThemeBackupManager
 
 import android.app.Application
 import android.net.Uri
@@ -157,6 +158,7 @@ data class ConverterUiState(
     val autoAdaptEnabled: Boolean = false,
     val pendingCount: Int = 0,
     val packIssues: List<String> = emptyList(),
+    val catalogDamaged: Boolean = false,
     val autoAdaptSummary: AutoAdaptSummary = AutoAdaptSummary(),
     val lastApplyRoutes: List<ThemeRouteDiagnostic> = emptyList(),
     val message: String? = null
@@ -437,17 +439,46 @@ class IconConverterViewModel(application: Application) : AndroidViewModel(applic
         recomputeMatches(state, state.matches.map { it.app }, state.iconPacks, id)
     }
 
+    fun rebuildCatalog() {
+        if (_uiState.value.loading || _uiState.value.themeOperationRunning) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(loading = true, message = null) }
+            try {
+                val (apps, packs) = withContext(Dispatchers.IO) {
+                    val apps = appsRepository.launcherApps()
+                    apps to iconPackProvider.rebuildCatalog()
+                }
+                val active = iconPackProvider.activeId()?.takeIf { id -> packs.any { it.id == id } }
+                    ?: packs.firstOrNull()?.id
+                val state = _uiState.value.copy(loading = false, catalogDamaged = false,
+                    iconPacks = packs, activeIconPackId = active, packIssues = iconPackProvider.issues,
+                    iconPickerApp = null, message = "已备份原目录，恢复 ${packs.size} 个图标包")
+                recomputeMatches(state, apps, packs, active)
+            } catch (failure: Exception) {
+                if (failure is kotlinx.coroutines.CancellationException) throw failure
+                _uiState.update { it.copy(loading = false, message = failure.message ?: "目录重建失败") }
+            }
+        }
+    }
+
     fun deleteIconPack(id: String) {
         viewModelScope.launch {
             val previous = _uiState.value
             val remaining = previous.iconPacks.filterNot { it.id == id }
             val active = if (previous.activeIconPackId == id) remaining.firstOrNull()?.id else previous.activeIconPackId?.takeIf { value -> remaining.any { it.id == value } }
-            withContext(Dispatchers.IO) {
-                assignmentStore.removeForPack(id)
-                iconPackProvider.delete(id)
-                active?.let(iconPackProvider::setActiveId)
+            try {
+                withContext(Dispatchers.IO) {
+                    iconPackProvider.delete(id)
+                    assignmentStore.removeForPack(id)
+                    active?.let(iconPackProvider::setActiveId)
+                }
+            } catch (failure: Exception) {
+                if (failure is kotlinx.coroutines.CancellationException) throw failure
+                _uiState.update { it.copy(catalogDamaged = iconPackProvider.catalogDamaged,
+                    message = failure.message ?: "删除失败，已保留映射") }
+                return@launch
             }
-            val state = _uiState.value.copy(iconPacks = remaining, iconPack = remaining.firstOrNull { it.id == active }, activeIconPackId = active, iconPickerApp = null)
+            val state = _uiState.value.copy(packIssues = iconPackProvider.issues, iconPacks = remaining, iconPack = remaining.firstOrNull { it.id == active }, activeIconPackId = active, iconPickerApp = null)
             recomputeMatches(state, state.matches.map { it.app }, remaining, active)
         }
     }
@@ -565,7 +596,7 @@ class IconConverterViewModel(application: Application) : AndroidViewModel(applic
         val packs = withContext(Dispatchers.IO) { assignmentStore.loadAll(); iconPackProvider.loadPersisted() }
         val activeId = iconPackProvider.activeId()?.takeIf { id -> packs.any { it.id == id } } ?: packs.firstOrNull()?.id
         if (activeId != null && iconPackProvider.activeId() == null) iconPackProvider.setActiveId(activeId)
-        val state = _uiState.value.copy(loading = false, packIssues = iconPackProvider.issues.toList(), iconPackStyle = iconPackStyleStore.get(), iconPacks = packs, activeIconPackId = activeId)
+        val state = _uiState.value.copy(loading = false, packIssues = iconPackProvider.issues.toList(), catalogDamaged = iconPackProvider.catalogDamaged, iconPackStyle = iconPackStyleStore.get(), iconPacks = packs, activeIconPackId = activeId)
         recomputeMatches(state, apps, packs, activeId)
     }
 
@@ -582,10 +613,10 @@ class IconConverterViewModel(application: Application) : AndroidViewModel(applic
             viewModelScope.launch {
                 val diagnosticMessage = pack.diagnostics.takeIf { it.resourceIndexFailed }
                     ?.let { "图标包映射已读取，但图标资源索引失败（${it.summary}）" }
-                recomputeMatches(_uiState.value.copy(loading = false, packIssues = iconPackProvider.issues.toList(), iconPacks = packs, activeIconPackId = pack.id, monet = MonetUiState(), message = diagnosticMessage), apps, packs, pack.id)
+                recomputeMatches(_uiState.value.copy(loading = false, packIssues = iconPackProvider.issues.toList(), catalogDamaged = iconPackProvider.catalogDamaged, iconPacks = packs, activeIconPackId = pack.id, monet = MonetUiState(), message = diagnosticMessage), apps, packs, pack.id)
             }
         }.onFailure { error ->
-            _uiState.value = _uiState.value.copy(loading = false, message = error.message ?: "解析 APK 失败")
+            _uiState.value = _uiState.value.copy(loading = false, catalogDamaged = iconPackProvider.catalogDamaged, message = error.message ?: "解析 APK 失败")
         }
     }
 
@@ -604,7 +635,7 @@ class IconConverterViewModel(application: Application) : AndroidViewModel(applic
                 val available = source?.entries?.any {
                     it.resourceName == assignment.resourceName && (assignment.resourceIdentifier == 0 || it.resourceIdentifier == assignment.resourceIdentifier)
                 } == true
-                if (available != assignment.sourceAvailable) assignment.copy(sourceAvailable = available).also(assignmentStore::save) else assignment
+                if (available != assignment.sourceAvailable) assignment.copy(sourceAvailable = available) else assignment
             }.associateBy { it.appIdentifier }
             val legacy = if (enriched == null) apps.map { IconMatch(it, MatchStatus.UNMATCHED, com.wikiglobal.iconconverter.model.MatchConfidence.NONE) }
                 else IconMatcher.match(apps, enriched.mappings, enriched.calendars)
@@ -751,8 +782,9 @@ class IconConverterViewModel(application: Application) : AndroidViewModel(applic
         _uiState.value = _uiState.value.copy(themeOperationRunning = true, message = null)
         val result = withContext(Dispatchers.IO) { backupManager.restore() }
         if (result.isSuccess) ThemeOperations.invalidate(getApplication())
-        val restarted = withContext(Dispatchers.IO) { ThemeApplyCompletion.restartAfterSuccess(rootExecutor, result) }
-        _uiState.value = if (result.isSuccess) _uiState.value.copy(themeOperationRunning = false, message = if (restarted) "原主题已恢复，桌面已重启" else "原主题已恢复，未确认桌面重启，请在设置中重试") else _uiState.value.copy(themeOperationRunning = false, message = result.exceptionOrNull()?.message ?: "恢复失败")
+        val verifiedOnly = result.getOrNull() == ThemeBackupManager.RestoreResult.VERIFIED_ONLY
+        val restarted = !verifiedOnly && withContext(Dispatchers.IO) { ThemeApplyCompletion.restartAfterSuccess(rootExecutor, result) }
+        _uiState.value = if (result.isSuccess) _uiState.value.copy(themeOperationRunning = false, message = if (verifiedOnly) "已确认原主题，备份已保留" else if (restarted) "原主题已恢复，桌面已重启" else "原主题已恢复，未确认桌面重启，请在设置中重试") else _uiState.value.copy(themeOperationRunning = false, message = result.exceptionOrNull()?.message ?: "恢复失败")
     }
 
     fun refreshIconCache() = themeOperation {

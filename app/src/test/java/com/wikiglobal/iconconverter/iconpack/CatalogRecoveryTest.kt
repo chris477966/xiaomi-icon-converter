@@ -1,0 +1,94 @@
+package com.wikiglobal.iconconverter.iconpack
+
+import android.content.Context
+import android.net.Uri
+import com.wikiglobal.iconconverter.model.*
+import java.io.File
+import java.io.FileInputStream
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class CatalogRecoveryTest {
+    private val context: Context get() = RuntimeEnvironment.getApplication()
+    private val prefs get() = context.getSharedPreferences("icon-pack-catalog", 0)
+    private val root get() = File(context.filesDir, "icon-packs").apply { mkdirs() }
+    private val backups get() = File(context.filesDir, "catalog-backups")
+    private val raw = "{bad json"
+
+    private fun newProvider() = IconPackProvider(context) { file ->
+        val id = file.readText()
+        check(id != "bad")
+        IconPack(id, id, emptyList(), emptyList(), IconEffects(), { null },
+            entries = listOf(IconEntry(id, "sample", 42)))
+    }
+
+    @Test fun explicitRecoveryPreservesFilesSelectionAndManualAssignments() {
+        val a = File(root, "old.apk").apply { writeText("A") }
+        val b = File(root, "active.apk").apply { writeText("B") }
+        val bad = File(root, "bad.apk").apply { writeText("bad") }
+        File(root, "import.tmp").writeText("unfinished")
+        val manual = AppIconAssignment("pkg", "A", "sample", IconAssignmentType.MANUAL)
+        AppIconAssignmentStore(context).save(manual)
+        prefs.edit().putString("packs", raw).putString("activeId", "B").commit()
+        val provider = newProvider()
+        assertTrue(provider.loadPersisted().isEmpty())
+        assertTrue(provider.catalogDamaged)
+        assertEquals(raw, prefs.getString("packs", null))
+        assertFalse(backups.exists())
+        assertEquals(setOf("A", "B"), provider.rebuildCatalog().map { it.id }.toSet())
+        assertFalse(provider.catalogDamaged)
+        assertEquals(raw, backups.listFiles()!!.single().readText())
+        assertEquals(1, provider.issues.size)
+        assertEquals("bad", bad.readText())
+        assertEquals(manual, AppIconAssignmentStore(context).get("pkg"))
+        val reopened = newProvider()
+        assertEquals(2, reopened.loadPersisted().size)
+        assertEquals("B", reopened.activeId())
+        assertEquals(b, reopened.sourceFile("B"))
+        assertEquals(a, reopened.sourceFile("A"))
+        assertThrows(IllegalStateException::class.java) { reopened.rebuildCatalog() }
+    }
+
+    @Test fun noLocalApksAllowsReimportOnlyAfterConfirmedRebuild() {
+        prefs.edit().putString("packs", raw).commit()
+        val provider = newProvider()
+        val source = File(context.cacheDir, "sample.apk").apply { writeText("testpack") }
+        val uri = Uri.fromFile(source)
+        assertThrows(IllegalStateException::class.java) { provider.import(uri) }
+        assertTrue(provider.rebuildCatalog().isEmpty())
+        FileInputStream(source).use {
+            Shadows.shadowOf(context.contentResolver).registerInputStream(uri, it)
+            assertEquals("testpack", provider.import(uri).id)
+        }
+        assertEquals("testpack", newProvider().loadPersisted().single().id)
+    }
+
+    @Test fun corruptionAfterLoadStopsDeletionEvenWithWarmCache() {
+        val apk = File(root, "a.apk").apply { writeText("A") }
+        prefs.edit().putString("packs", raw).putString("activeId", "A").commit()
+        val provider = newProvider()
+        provider.rebuildCatalog()
+        prefs.edit().putString("packs", "broken-again").commit()
+        assertThrows(IllegalStateException::class.java) { provider.delete("A") }
+        assertTrue(provider.catalogDamaged)
+        assertEquals("A", apk.readText())
+        assertEquals("A", provider.activeId())
+        assertEquals("broken-again", prefs.getString("packs", null))
+    }
+
+    @Test fun failedBackupStopsRebuildWithoutReplacingOriginal() {
+        prefs.edit().putString("packs", raw).commit()
+        backups.writeText("not a directory")
+        val source = File(root, "A.apk").apply { writeText("A") }
+        assertThrows(IllegalStateException::class.java) { newProvider().rebuildCatalog() }
+        assertEquals(raw, prefs.getString("packs", null))
+        assertEquals("A", source.readText())
+    }
+}
