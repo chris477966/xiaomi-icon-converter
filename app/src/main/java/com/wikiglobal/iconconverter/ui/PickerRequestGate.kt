@@ -3,7 +3,8 @@ package com.wikiglobal.iconconverter.ui
 /**
  * Epoch gate for asynchronous icon picking. Only the newest request for the still-open picker may
  * report a failure or persist a manual choice; cancelling, switching source or reopening the picker
- * invalidates every earlier request.
+ * invalidates every earlier request. Callers check [isCurrent] and then save and close the picker
+ * synchronously on the main thread, so no other interaction can interleave after the check.
  */
 internal class PickerRequestGate {
     private val lock = Any()
@@ -14,11 +15,4 @@ internal class PickerRequestGate {
     fun invalidate() { synchronized(lock) { epoch++ } }
 
     fun isCurrent(token: Long): Boolean = synchronized(lock) { token == epoch }
-
-    /** Runs [save] atomically with the staleness check, and only while [stillValid] holds. */
-    fun commitIfCurrent(token: Long, stillValid: () -> Boolean = { true }, save: () -> Unit): Boolean = synchronized(lock) {
-        if (token != epoch || !stillValid()) return false
-        save()
-        true
-    }
 }
