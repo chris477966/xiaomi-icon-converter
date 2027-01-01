@@ -50,14 +50,17 @@ class IconPackParser(private val context: Context) {
                     0
                 }
                 if (id == 0) continue
-                val drawable = try {
-                    @Suppress("DEPRECATION")
-                    resources.getDrawable(id, null)
+                // Verify the entry through the resource table without decoding the icon. Loading every
+                // candidate drawable here made large packs (thousands of icons) take minutes and churn GC.
+                val readable = try {
+                    val value = android.util.TypedValue()
+                    resources.getValue(id, value, true)
+                    value.type != android.util.TypedValue.TYPE_NULL
                 } catch (error: RuntimeException) {
-                    if (recordResolutionError) recordError("getDrawable $type/${normalized.name}: ${error.message ?: error.javaClass.simpleName}")
-                    null
+                    if (recordResolutionError) recordError("getValue $type/${normalized.name}: ${error.message ?: error.javaClass.simpleName}")
+                    false
                 }
-                if (drawable != null) return ResourceCandidate(normalized.name, type, id)
+                if (readable) return ResourceCandidate(normalized.name, type, id)
             }
             return null
         }
