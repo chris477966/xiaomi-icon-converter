@@ -23,6 +23,9 @@ class IconPackProvider(private val context: Context,
     private val parse: (File, List<IconEntry>?) -> IconPack = { file, entries -> IconPackParser(context).parseApk(file, entries) }
 ) {
     private val root = File(context.filesDir, "icon-packs")
+    // Bumped whenever the cached entry format or its integrity fields change; older records are
+    // rebuilt from the APK and rewritten instead of being trusted.
+    private val CATALOG_INDEX_VERSION = 3
     private val catalog = context.getSharedPreferences("icon-pack-catalog", Context.MODE_PRIVATE)
     private val loaded = LinkedHashMap<String, IconPack>()
     private val catalogCache = LinkedHashMap<String, JSONObject>()
@@ -99,8 +102,15 @@ class IconPackProvider(private val context: Context,
                 val signature = item.optString("signature")
                 val fileSignature = sha256(file)
                 val cachedEntries = runCatching {
-                    if (signature.isBlank() || item.optInt("indexVersion") != 2) null
-                    else readEntries(item.getJSONArray("entries"), id).takeIf { IconPackIndexCache.validEntries(it, id) }
+                    if (signature.isBlank() || item.optInt("indexVersion") != CATALOG_INDEX_VERSION) null
+                    else {
+                        val array = item.getJSONArray("entries")
+                        val entries = readEntries(array, id)
+                        val intact = item.optInt("entryCount") == entries.size &&
+                            item.optString("entriesSha256") == IconPackIndexCache.entriesChecksum(entries) &&
+                            IconPackIndexCache.validEntries(entries, id)
+                        entries.takeIf { intact }
+                    }
                 }.getOrNull()
                 // Reuse validated catalog entries only for the exact APK bytes they were built from;
                 // otherwise rebuild the index from the APK.
@@ -242,14 +252,10 @@ class IconPackProvider(private val context: Context,
             put("id", pack.id); put("packageName", pack.packageName); put("displayName", pack.displayName)
             put("versionName", pack.versionName); put("versionCode", pack.versionCode ?: JSONObject.NULL)
             put("path", file.absolutePath); put("signature", sha256(file))
-            put("indexVersion", 2)
+            put("indexVersion", CATALOG_INDEX_VERSION)
             put("entryCount", pack.entries.size)
-            put("entries", JSONArray(pack.entries.map { entry -> JSONObject().apply {
-                put("iconPackId", entry.iconPackId); put("resourceName", entry.resourceName)
-                put("resourceIdentifier", entry.resourceIdentifier); put("resourceType", entry.resourceType)
-                put("mappedPackageNames", JSONArray(entry.mappedPackageNames.toList()))
-                put("searchableKeywords", JSONArray(entry.searchableKeywords.toList()))
-            } }))
+            put("entriesSha256", IconPackIndexCache.entriesChecksum(pack.entries))
+            put("entries", IconPackIndexCache.entriesArray(pack.entries))
         }
 
     private fun publish(next: List<JSONObject>, expected: Any?, clearActive: Boolean = false) {

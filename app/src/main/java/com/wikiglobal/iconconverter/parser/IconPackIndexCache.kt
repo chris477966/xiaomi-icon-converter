@@ -28,17 +28,22 @@ internal object IconPackIndexCache {
         return true
     }
 
+    fun entriesArray(entries: List<IconEntry>): JSONArray = JSONArray(entries.map { entry ->
+        JSONObject().apply {
+            put("iconPackId", entry.iconPackId)
+            put("resourceName", entry.resourceName)
+            put("resourceIdentifier", entry.resourceIdentifier)
+            put("resourceType", entry.resourceType)
+            put("mappedPackageNames", JSONArray(entry.mappedPackageNames.sorted()))
+            put("searchableKeywords", JSONArray(entry.searchableKeywords.sorted()))
+        }
+    })
+
+    /** Content checksum of the canonical entries array; also stored with the main catalog records. */
+    fun entriesChecksum(entries: List<IconEntry>): String = sha256Hex(entriesArray(entries).toString().toByteArray())
+
     fun encode(apkSha256: String, packageName: String, entries: List<IconEntry>): String {
-        val array = JSONArray(entries.map { entry ->
-            JSONObject().apply {
-                put("iconPackId", entry.iconPackId)
-                put("resourceName", entry.resourceName)
-                put("resourceIdentifier", entry.resourceIdentifier)
-                put("resourceType", entry.resourceType)
-                put("mappedPackageNames", JSONArray(entry.mappedPackageNames.sorted()))
-                put("searchableKeywords", JSONArray(entry.searchableKeywords.sorted()))
-            }
-        })
+        val array = entriesArray(entries)
         return JSONObject().apply {
             put("version", VERSION)
             put("apkSha256", apkSha256)

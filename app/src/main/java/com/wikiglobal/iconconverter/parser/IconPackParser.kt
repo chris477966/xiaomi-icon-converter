@@ -73,7 +73,6 @@ class IconPackParser(private val context: Context) {
             name: String,
             preferredType: String? = null,
             recordResolutionError: Boolean = false,
-            validate: Boolean = true,
         ): ResourceCandidate? {
             val normalized = normalizeResourceName(name) ?: return null
             val types = sequenceOf(preferredType, "drawable", "mipmap").filterNotNull().distinct()
@@ -93,7 +92,6 @@ class IconPackParser(private val context: Context) {
                     val value = android.util.TypedValue()
                     resources.getValue(id, value, true)
                     if (value.type == android.util.TypedValue.TYPE_NULL) false
-                    else if (!validate) true
                     else if (value.type == android.util.TypedValue.TYPE_STRING) {
                         val path = value.string?.toString()
                         if (path == null) true
@@ -227,10 +225,20 @@ class IconPackParser(private val context: Context) {
         }.getOrNull().orEmpty().ifBlank { archive.packageName }
         val versionName = archive.versionName?.toString()?.takeIf { it.isNotBlank() }
         val versionCode = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) archive.longVersionCode else archive.versionCode.toLong()
+        // Actual icon loading must try the next resource type when decoding fails (for example a broken
+        // drawable with a usable mipmap of the same name).
         val loader: (String) -> Drawable? = { name ->
-            resolveResource(name, validate = false)?.let { resolved ->
-                @Suppress("DEPRECATION")
-                runCatching { resources.getDrawable(resolved.id, null) }.getOrNull()
+            val normalized = normalizeResourceName(name)
+            if (normalized == null) null else {
+                var loaded: Drawable? = null
+                for (type in listOf("drawable", "mipmap")) {
+                    val id = runCatching { resources.getIdentifier(normalized.name, type, archive.packageName) }.getOrDefault(0)
+                    if (id == 0) continue
+                    @Suppress("DEPRECATION")
+                    val drawable = runCatching { resources.getDrawable(id, null) }.getOrNull()
+                    if (drawable != null) { loaded = drawable; break }
+                }
+                loaded
             }
         }
         return IconPack(
