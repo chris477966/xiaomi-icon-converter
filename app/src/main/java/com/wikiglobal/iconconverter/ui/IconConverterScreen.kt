@@ -70,6 +70,7 @@ fun IconConverterScreen(
     onExportMaterialReport: () -> Unit,
     onCheckRoot: () -> Unit,
     onApplyTheme: () -> Unit,
+    onDismissRootPrompt: () -> Unit,
     onRestoreTheme: () -> Unit,
     onRefreshCache: () -> Unit,
     onForceRestart: () -> Unit,
@@ -135,8 +136,7 @@ fun IconConverterScreen(
                 WorkbenchActionBar(action) {
                     when (action.kind) {
                         WorkbenchActionKind.GENERATE -> onMonetPreview()
-                        WorkbenchActionKind.CHECK_ROOT -> onCheckRoot()
-                        WorkbenchActionKind.APPLY -> onApplyTheme()
+                        WorkbenchActionKind.CHECK_ROOT, WorkbenchActionKind.APPLY -> onApplyTheme()
                     }
                 }
             }
@@ -206,6 +206,14 @@ fun IconConverterScreen(
         )
     }
     if (state.themeOperationRunning) ProcessingDialog()
+    if (state.rootPromptVisible) {
+        AlertDialog(
+            onDismissRequest = onDismissRootPrompt,
+            title = { Text("需要 Root 权限") },
+            text = { Text("应用图标主题需要 Root 权限。请在 KernelSU / Magisk 中授权本应用后重试。") },
+            confirmButton = { TextButton(onDismissRootPrompt) { Text("知道了") } },
+        )
+    }
     if (state.rebaseConfirmationRequired) {
         AlertDialog(
             onDismissRequest = onDismissRebase,

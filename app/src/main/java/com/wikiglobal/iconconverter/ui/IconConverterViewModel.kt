@@ -151,6 +151,7 @@ data class ConverterUiState(
     val diagnosticRunning: Boolean = false,
     val diagnosticMessage: String? = null,
     val rootAvailable: Boolean = false,
+    val rootPromptVisible: Boolean = false,
     val themeOperationRunning: Boolean = false,
     val themeMode: ThemeMode = ThemeMode.ICON_PACK,
     val iconPackStyle: IconPackStyle = IconPackStyle(),
@@ -238,7 +239,7 @@ class IconConverterViewModel(application: Application) : AndroidViewModel(applic
     }
 
     /** Explicit only: app startup never asks for su authorization. */
-    fun checkRoot() = viewModelScope.launch {
+    private suspend fun detectRoot(): Boolean {
         val result = withContext(Dispatchers.IO) {
             val available = rootExecutor.isRootAvailable()
             if (!available) Triple(false, ThemeOwnershipState.Unmanaged, null) else {
@@ -255,7 +256,33 @@ class IconConverterViewModel(application: Application) : AndroidViewModel(applic
         val targetSize = resolvedProfile?.staticIconSize ?: HyperOsThemeProfileDetector.FALLBACK_SIZE
         val rerendered = withContext(Dispatchers.Default) { rerenderCachedMaterial(current.monet, targetSize) }
         _uiState.value = current.copy(rootAvailable = result.first, themeOwnership = result.second, themeProfile = resolvedProfile, themeBaseSha = backupManager.currentSession()?.original?.sha256, monet = rerendered, message = backupManager.recoveryNotice() ?: if (result.first) "Root 可用" else "Root 不可用")
+        return result.first
     }
+
+    fun checkRoot() = viewModelScope.launch { detectRoot() }
+
+    /**
+     * Single user action for "应用到桌面": root is detected automatically and a granted device applies
+     * directly without a second tap. Only a device without root gets the explanatory dialog.
+     */
+    fun onApplyRequested() = viewModelScope.launch {
+        val before = _uiState.value
+        if (before.themeOperationRunning) return@launch
+        if (!before.rootAvailable) {
+            val available = detectRoot()
+            val after = _uiState.value
+            if (!available) {
+                _uiState.update { it.copy(rootPromptVisible = true) }
+                return@launch
+            }
+            // Stale-intent guard: the preview/mode must still be the same applicable one after detection.
+            val action = workbenchAction(after)
+            if (after.themeMode != before.themeMode || action?.kind != WorkbenchActionKind.APPLY || action.unavailableReason != null) return@launch
+        }
+        applyCurrentModeToSystem()
+    }
+
+    fun dismissRootPrompt() { _uiState.update { it.copy(rootPromptVisible = false) } }
 
     fun selectThemeMode(mode: ThemeMode) {
         _uiState.value = _uiState.value.copy(themeMode = mode)
