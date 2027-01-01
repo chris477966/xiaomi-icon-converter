@@ -56,6 +56,13 @@ internal fun packPreviewStatus(match: IconMatch, targetAvailable: Boolean): Pack
     else -> PackPreviewStatus.ORIGINAL
 }
 
+/** Quiet Workbench grid policy: 4 columns at regular width, 3 on narrow screens, fewer at large fonts. */
+internal fun workbenchColumns(widthDp: Int, fontScale: Float): Int = when {
+    fontScale >= 1.5f -> if (widthDp >= 360) 3 else 2
+    widthDp >= 360 -> 4
+    else -> 3
+}
+
 internal fun List<IconMatch>.filterWorkbenchApps(query: String): List<IconMatch> {
     val term = query.trim()
     if (term.isEmpty()) return this

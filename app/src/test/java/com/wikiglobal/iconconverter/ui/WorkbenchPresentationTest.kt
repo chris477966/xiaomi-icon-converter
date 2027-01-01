@@ -66,6 +66,14 @@ class WorkbenchPresentationTest {
         assertEquals(PackPreviewStatus.ORIGINAL, packPreviewStatus(automatic.copy(drawableName = null), false))
     }
 
+    @Test fun gridColumnsFollowWidthAndFontScale() {
+        assertEquals(4, workbenchColumns(393, 1f))
+        assertEquals(4, workbenchColumns(385, 1f))
+        assertEquals(3, workbenchColumns(320, 1f))
+        assertEquals(3, workbenchColumns(393, 2f))
+        assertEquals(2, workbenchColumns(320, 2f))
+    }
+
     @Test fun workbenchSearchOnlyFiltersTheAvailableRows() {
         val rows = listOf(match(), match(label = "Messages", id = "example.messages"))
         assertSame(rows, rows.filterWorkbenchApps("  "))

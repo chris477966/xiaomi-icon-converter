@@ -1,8 +1,14 @@
 package com.wikiglobal.iconconverter.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -12,13 +18,17 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.wikiglobal.iconconverter.hyperos.IconPackStyle
@@ -82,21 +92,27 @@ fun IconConverterScreen(
     val busy = state.themeOperationRunning || state.rebaseConfirmationRequired
     val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val action = workbenchAction(state)
+    val showActionBar = !tools && !imeVisible && action != null
 
     LaunchedEffect(tools) { if (tools) onToolsVisible() }
     LaunchedEffect(state.message) { state.message?.let { snackbar.showSnackbar(it) } }
     LaunchedEffect(state.diagnosticMessage) { state.diagnosticMessage?.let { snackbar.showSnackbar(it) } }
     BackHandler(enabled = tools && !busy) { tools = false }
 
+    // Insets are owned once per region: the top bar consumes status/cutout, the action bar consumes
+    // the bottom system bar, and the scaffold itself adds no extra window insets.
     Scaffold(
-        modifier = Modifier.imePadding(),
+        modifier = Modifier.fillMaxSize().imePadding(),
         containerColor = MaterialTheme.colorScheme.background,
-        contentWindowInsets = WindowInsets.safeDrawing,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
-            Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))) {
+            Column(
+                Modifier.fillMaxWidth()
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+            ) {
                 WorkspaceHeader(tools, { tools = false }, { focusManager.clearFocus(); tools = true })
                 if (!tools) {
-                    ModeSelector(mode, enabled = !busy && !state.loading) { next ->
+                    ModeTabs(mode, enabled = !busy && !state.loading) { next ->
                         if (next != mode) {
                             focusManager.clearFocus()
                             onThemeMode(next)
@@ -107,7 +123,7 @@ fun IconConverterScreen(
         },
         snackbarHost = { SnackbarHost(snackbar) },
         bottomBar = {
-            if (!tools && !imeVisible && action != null) {
+            if (showActionBar && action != null) {
                 WorkbenchActionBar(action) {
                     when (action.kind) {
                         WorkbenchActionKind.GENERATE -> onMonetPreview()
@@ -118,7 +134,13 @@ fun IconConverterScreen(
             }
         },
     ) { padding ->
-        val content = Modifier.padding(padding).consumeWindowInsets(padding).fillMaxSize()
+        val contentInsets = WindowInsets.safeDrawing.only(
+            if (showActionBar) WindowInsetsSides.Horizontal
+            else WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom
+        )
+        val content = Modifier.padding(padding).consumeWindowInsets(padding)
+            .windowInsetsPadding(contentInsets)
+            .fillMaxSize()
         if (tools) {
             SystemToolsScreen(
                 modifier = content,
@@ -136,20 +158,24 @@ fun IconConverterScreen(
                 rebuildCatalog = onRebuildCatalog,
             )
         } else {
-            key(mode) {
-                IconWorkbench(
-                    modifier = content,
-                    state = state,
-                    gridState = if (mode == ThemeMode.ICON_PACK) gridPack else gridMaterial,
-                    search = if (mode == ThemeMode.ICON_PACK) packSearch else materialSearch,
-                    importPack = onSelect,
-                    manage = { managePacks = true },
-                    openCatalogSettings = { managePacks = false; tools = true },
-                    openPicker = onOpenPicker,
-                    setOverride = onMaterialOverride,
-                    setMaterialStyle = onMaterialStyle,
-                    setIconPackStyle = onIconPackStyle,
-                )
+            BoxWithConstraints(content) {
+                val twoPane = maxWidth >= 600.dp && LocalDensity.current.fontScale < 1.5f
+                key(mode) {
+                    IconWorkbench(
+                        modifier = Modifier.fillMaxSize(),
+                        state = state,
+                        gridState = if (mode == ThemeMode.ICON_PACK) gridPack else gridMaterial,
+                        search = if (mode == ThemeMode.ICON_PACK) packSearch else materialSearch,
+                        importPack = onSelect,
+                        manage = { managePacks = true },
+                        openCatalogSettings = { managePacks = false; tools = true },
+                        openPicker = onOpenPicker,
+                        setOverride = onMaterialOverride,
+                        setMaterialStyle = onMaterialStyle,
+                        setIconPackStyle = onIconPackStyle,
+                        twoPane = twoPane,
+                    )
+                }
             }
         }
     }
@@ -186,45 +212,72 @@ fun IconConverterScreen(
 @Composable
 internal fun WorkspaceHeader(settings: Boolean, onBack: () -> Unit, onSettings: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = if (settings) 4.dp else 16.dp, end = 4.dp),
+        Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(start = if (settings) 4.dp else 16.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (settings) IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回工作台") }
         Text(
             if (settings) "设置" else "HyperIcon",
             Modifier.weight(1f).semantics { heading() },
-            style = MaterialTheme.typography.headlineSmall,
+            style = MaterialTheme.typography.headlineSmall.copy(fontSize = 21.sp, lineHeight = 26.sp),
             fontWeight = FontWeight.SemiBold,
         )
-        if (!settings) IconButton(onClick = onSettings) { Icon(Icons.Default.Settings, "设置") }
+        if (!settings) IconButton(onClick = onSettings, modifier = Modifier.size(48.dp)) {
+            Icon(Icons.Default.Settings, "设置")
+        }
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ModeSelector(mode: ThemeMode, enabled: Boolean, onMode: (ThemeMode) -> Unit) {
-    // The Material3 row only equalizes widths. Fix the row height to the tallest label and let both
-    // segments fill it, so a wrapped label at large font scales cannot leave the tabs uneven.
-    SingleChoiceSegmentedButtonRow(
-        Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(horizontal = 16.dp, vertical = 3.dp)
+private fun ModeTabs(mode: ThemeMode, enabled: Boolean, onMode: (ThemeMode) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val monet = monetUI
+    Row(
+        Modifier.fillMaxWidth()
+            .height(IntrinsicSize.Min)
+            .padding(horizontal = 16.dp, vertical = 2.dp)
+            .selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        ThemeMode.entries.forEachIndexed { index, option ->
-            SegmentedButton(
-                selected = mode == option,
-                onClick = { onMode(option) },
-                enabled = enabled,
-                shape = SegmentedButtonDefaults.itemShape(index, ThemeMode.entries.size, WorkbenchControlShape),
-                modifier = Modifier.fillMaxHeight().heightIn(min = 48.dp),
-                icon = {},
-                colors = SegmentedButtonDefaults.colors(
-                    activeContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                    activeContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    activeBorderColor = MaterialTheme.colorScheme.outlineVariant,
-                    inactiveContainerColor = MaterialTheme.colorScheme.surface,
-                    inactiveBorderColor = MaterialTheme.colorScheme.outlineVariant,
-                ),
+        ThemeMode.entries.forEach { option ->
+            val selected = mode == option
+            val container by animateColorAsState(
+                targetValue = if (selected && monet) colors.secondaryContainer else Color.Transparent,
+                label = "modeTabContainer",
+            )
+            val content by animateColorAsState(
+                targetValue = when {
+                    !enabled -> colors.onSurface.copy(alpha = 0.38f)
+                    selected && monet -> colors.onSecondaryContainer
+                    selected -> colors.primary
+                    else -> colors.onSurfaceVariant
+                },
+                label = "modeTabContent",
+            )
+            val indicator by animateFloatAsState(if (selected) 1f else 0f, label = "modeTabIndicator")
+            Box(
+                Modifier.weight(1f).fillMaxHeight().heightIn(min = 48.dp)
+                    .clip(WorkbenchControlShape)
+                    .background(container)
+                    .selectable(selected = selected, enabled = enabled, role = Role.Tab, onClick = { onMode(option) })
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                contentAlignment = Alignment.Center,
             ) {
-                Text(if (option == ThemeMode.ICON_PACK) "图标包" else "Material You", textAlign = TextAlign.Center)
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                    Text(
+                        if (option == ThemeMode.ICON_PACK) "图标包" else "Material You",
+                        color = content,
+                        style = MaterialTheme.typography.titleMedium,
+                        textAlign = TextAlign.Center,
+                    )
+                    if (!monet) {
+                        Spacer(Modifier.height(3.dp))
+                        Box(
+                            Modifier.width(20.dp * indicator).height(3.dp)
+                                .clip(CircleShape).background(colors.primary)
+                        )
+                    }
+                }
             }
         }
     }
@@ -233,12 +286,13 @@ private fun ModeSelector(mode: ThemeMode, enabled: Boolean, onMode: (ThemeMode) 
 @Composable
 private fun WorkbenchActionBar(action: WorkbenchAction, onClick: () -> Unit) {
     Surface(color = MaterialTheme.colorScheme.background) {
-        Column {
+        Column(
+            Modifier.fillMaxWidth()
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
+        ) {
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             Column(
-                Modifier.fillMaxWidth()
-                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 action.unavailableReason?.let {

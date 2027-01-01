@@ -1,18 +1,26 @@
 package com.wikiglobal.iconconverter.ui
 
 import android.graphics.Bitmap
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridScope
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
@@ -26,14 +34,16 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -64,6 +74,8 @@ private val SearchSaver = listSaver<WorkbenchSearch, Any>(
 internal fun rememberWorkbenchSearch(): WorkbenchSearch =
     rememberSaveable(saver = SearchSaver) { WorkbenchSearch() }
 
+private val PaneWidth = 248.dp
+
 @Composable
 internal fun IconWorkbench(
     state: ConverterUiState,
@@ -77,13 +89,13 @@ internal fun IconWorkbench(
     setMaterialStyle: (MaterialStyle) -> Unit,
     setIconPackStyle: (IconPackStyle) -> Unit,
     modifier: Modifier = Modifier,
+    twoPane: Boolean = false,
 ) {
     val packMode = state.themeMode == ThemeMode.ICON_PACK
     val monet = state.monet
     val style = monet.style
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
-    val minCell = (96f * LocalDensity.current.fontScale.coerceIn(1f, 1.6f)).dp
     val result = remember(state.matches, search.query) { state.matches.filterWorkbenchApps(search.query) }
     val canPickPackIcon = state.iconPack?.entries?.isNotEmpty() == true
     val resolvedPreviews = state.iconPreviews.target.size
@@ -94,110 +106,156 @@ internal fun IconWorkbench(
     var confirmFollow by rememberSaveable { mutableStateOf(false) }
     val previewCache = remember(monet.generationId) { MaterialPreviewBitmapCache() }
 
-    LazyVerticalGrid(
-        columns = GridCells.Adaptive(minSize = minCell),
-        modifier = modifier,
-        state = gridState,
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        item(key = "source", span = { GridItemSpan(maxLineSpan) }) {
-            if (packMode) {
-                PackSource(state, resolvedPreviews, manage, importPack, openCatalogSettings)
-            } else {
-                MaterialSource(monet, state.matches.size) { colorSheet = true }
-            }
+    val sourceBlock: @Composable () -> Unit = {
+        if (packMode) {
+            PackSource(state, state.matchedCount, manage, importPack, openCatalogSettings)
+        } else {
+            MaterialSource(monet, state.matches.size) { colorSheet = true }
         }
-        if (state.loading) {
-            item(key = "loading", span = { GridItemSpan(maxLineSpan) }) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    LinearProgressIndicator(Modifier.fillMaxWidth().clip(CircleShape))
-                    SecondaryText("正在读取应用和预览…")
+    }
+    val loadingBlock: @Composable () -> Unit = {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            LinearProgressIndicator(Modifier.fillMaxWidth().clip(CircleShape))
+            SecondaryText("正在读取应用和预览…")
+        }
+    }
+    val toolsBlock: @Composable () -> Unit = {
+        PreviewTools(
+            summary = if (twoPane) null
+            else if (packMode) "预览 $resolvedPreviews / ${state.launcherActivityCount} 个组件"
+            else "预览 ${monet.generated.size} / ${state.matches.size} 个组件",
+            shape = if (packMode) state.iconPackStyle.shape else style.shape,
+            shapeEnabled = !state.loading,
+            showSearch = state.matches.isNotEmpty(),
+            searchVisible = search.visible,
+            onShape = { shapeSheet = true },
+            onSearch = {
+                if (search.visible) {
+                    focus.clearFocus()
+                    search.query = ""
+                }
+                search.visible = !search.visible
+            },
+        )
+        if (search.visible && state.matches.isNotEmpty()) {
+            SearchField(
+                query = search.query,
+                onChange = { search.query = it },
+                label = "搜索应用",
+            )
+        }
+    }
+
+    BoxWithConstraints(modifier.fillMaxSize()) {
+        val fontScale = LocalDensity.current.fontScale
+        val gridWidthDp = (if (twoPane) maxWidth - PaneWidth - 1.dp else maxWidth).value.toInt()
+        val columns = workbenchColumns(gridWidthDp, fontScale)
+        val showHeader = !twoPane
+
+        val gridContent: LazyGridScope.() -> Unit = {
+            if (showHeader) {
+                item(key = "source", span = { GridItemSpan(maxLineSpan) }) { sourceBlock() }
+                if (state.loading) item(key = "loading", span = { GridItemSpan(maxLineSpan) }) { loadingBlock() }
+                if (state.matches.isNotEmpty() || !state.loading) {
+                    item(key = "preview_header", span = { GridItemSpan(maxLineSpan) }) {
+                        Column {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            toolsBlock()
+                        }
+                    }
                 }
             }
-        }
-        if (state.matches.isNotEmpty() || !state.loading) {
-            item(key = "preview_header", span = { GridItemSpan(maxLineSpan) }) {
-                Column {
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    PreviewHeader(
-                        shape = if (packMode) state.iconPackStyle.shape else style.shape,
-                        shapeEnabled = !state.loading,
-                        showSearch = state.matches.isNotEmpty(),
-                        searchVisible = search.visible,
-                        onShape = { shapeSheet = true },
-                        onSearch = {
-                            if (search.visible) {
-                                focus.clearFocus()
+            if (!state.loading && result.isEmpty()) {
+                item(key = "empty_preview", span = { GridItemSpan(maxLineSpan) }) {
+                    if (search.query.isNotBlank() && state.matches.isNotEmpty()) {
+                        WorkbenchNotice("找不到匹配的应用", "试试应用名或包名。") {
+                            TextButton(onClick = {
                                 search.query = ""
-                            }
-                            search.visible = !search.visible
-                        },
+                                focus.clearFocus()
+                                scope.launch { gridState.scrollToItem(0) }
+                            }) { Text("清除搜索") }
+                        }
+                    } else {
+                        WorkbenchNotice("没有可预览的应用", "当前没有读取到桌面应用。")
+                    }
+                }
+            }
+            items(
+                items = result,
+                key = { "app:" + componentPreviewKey(it.app.packageName, it.app.launcherActivity) },
+                contentType = { "preview-app" },
+            ) { match ->
+                val component = componentPreviewKey(match.app.packageName, match.app.launcherActivity)
+                val original = state.iconPreviews.original[component]
+                if (packMode) {
+                    val target = state.iconPreviews.target[component]
+                    val status = packPreviewStatus(match, target != null)
+                    WorkbenchPreviewTile(
+                        label = match.app.label,
+                        bitmap = target ?: original,
+                        status = status.label.takeIf { status != PackPreviewStatus.AUTOMATIC },
+                        accented = status.accented,
+                        announcedStatus = status.label,
+                        enabled = canPickPackIcon && !state.loading,
+                        onClick = { focus.clearFocus(); openPicker(match.app) },
                     )
-                    if (search.visible && state.matches.isNotEmpty()) {
-                        SearchField(
-                            query = search.query,
-                            onChange = { search.query = it },
-                            label = "搜索应用",
-                        )
-                    }
-                }
-            }
-        }
-        if (!state.loading && result.isEmpty()) {
-            item(key = "empty_preview", span = { GridItemSpan(maxLineSpan) }) {
-                if (search.query.isNotBlank() && state.matches.isNotEmpty()) {
-                    WorkbenchNotice("找不到匹配的应用", "试试应用名或包名。") {
-                        TextButton(onClick = {
-                            search.query = ""
-                            focus.clearFocus()
-                            scope.launch { gridState.scrollToItem(0) }
-                        }) { Text("清除搜索") }
-                    }
                 } else {
-                    WorkbenchNotice("没有可预览的应用", "当前没有读取到桌面应用。")
+                    val generated = monet.generated[component]
+                    val bitmap = rememberMaterialBitmap(monet, component, previewCache)
+                    val override = monet.overrides[component] ?: MaterialSourceOverride.AUTO
+                    val (status, showStatus, accented) = when {
+                        override == MaterialSourceOverride.KEEP -> Triple("保留原图", true, true)
+                        override != MaterialSourceOverride.AUTO -> Triple("手动来源", true, true)
+                        generated != null -> Triple("已生成", false, false)
+                        monet.available -> Triple("保留原图", true, false)
+                        else -> Triple("待生成", true, false)
+                    }
+                    WorkbenchPreviewTile(
+                        label = match.app.label,
+                        bitmap = if (generated == null) original else bitmap,
+                        status = status.takeIf { showStatus },
+                        accented = accented,
+                        announcedStatus = status,
+                        enabled = !state.loading,
+                        onClick = { focus.clearFocus(); selectedKey = component },
+                    )
                 }
             }
         }
-        items(
-            items = result,
-            key = { "app:" + componentPreviewKey(it.app.packageName, it.app.launcherActivity) },
-            contentType = { "preview-app" },
-        ) { match ->
-            val component = componentPreviewKey(match.app.packageName, match.app.launcherActivity)
-            val original = state.iconPreviews.original[component]
-            if (packMode) {
-                val target = state.iconPreviews.target[component]
-                val status = packPreviewStatus(match, target != null)
-                WorkbenchPreviewTile(
-                    label = match.app.label,
-                    bitmap = target ?: original,
-                    status = status.label,
-                    accented = status.accented,
-                    enabled = canPickPackIcon && !state.loading,
-                    onClick = { focus.clearFocus(); openPicker(match.app) },
-                )
-            } else {
-                val generated = monet.generated[component]
-                val bitmap = rememberMaterialBitmap(monet, component, previewCache)
-                val override = monet.overrides[component] ?: MaterialSourceOverride.AUTO
-                val status = when {
-                    override == MaterialSourceOverride.KEEP -> "保留原图"
-                    override != MaterialSourceOverride.AUTO -> "手动来源"
-                    generated != null -> "已生成"
-                    monet.available -> "保留原图"
-                    else -> "待生成"
+
+        if (twoPane) {
+            Row(Modifier.fillMaxSize()) {
+                Column(
+                    Modifier.width(PaneWidth).fillMaxHeight().verticalScroll(rememberScrollState())
+                        .padding(start = 16.dp, end = 12.dp, top = 6.dp, bottom = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    sourceBlock()
+                    if (state.loading) loadingBlock()
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    toolsBlock()
                 }
-                WorkbenchPreviewTile(
-                    label = match.app.label,
-                    bitmap = if (generated == null) original else bitmap,
-                    status = status,
-                    accented = override != MaterialSourceOverride.AUTO,
-                    enabled = !state.loading,
-                    onClick = { focus.clearFocus(); selectedKey = component },
+                VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(columns),
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                    state = gridState,
+                    contentPadding = PaddingValues(start = 12.dp, end = 16.dp, top = 6.dp, bottom = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    content = gridContent,
                 )
             }
+        } else {
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(columns),
+                modifier = Modifier.fillMaxSize(),
+                state = gridState,
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                content = gridContent,
+            )
         }
     }
 
@@ -261,7 +319,8 @@ internal fun IconWorkbench(
 }
 
 @Composable
-private fun PreviewHeader(
+private fun PreviewTools(
+    summary: String?,
     shape: IconShape,
     shapeEnabled: Boolean,
     showSearch: Boolean,
@@ -269,34 +328,32 @@ private fun PreviewHeader(
     onShape: () -> Unit,
     onSearch: () -> Unit,
 ) {
-    val heading: @Composable (Modifier) -> Unit = { modifier ->
-        Text("图标预览", modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
-    }
-    val shapeControl: @Composable () -> Unit = { ShapeAction(shape, shapeEnabled, onShape) }
-    val searchControl: @Composable () -> Unit = {
-        if (showSearch) IconButton(onClick = onSearch) {
+    // At 200% font the shape control and search already fill a 320dp row; the aggregate count is
+    // still present in the source row, so drop the squeezed remainder instead of showing a stub.
+    val denseFont = LocalDensity.current.fontScale >= 1.5f
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        if (denseFont || summary == null) {
+            Spacer(Modifier.weight(1f))
+        } else {
+            Text(
+                summary,
+                Modifier.weight(1f),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        ShapeAction(shape, shapeEnabled, onShape)
+        if (showSearch) IconButton(onClick = onSearch, modifier = Modifier.size(48.dp)) {
             Icon(
                 if (searchVisible) Icons.Default.Close else Icons.Default.Search,
                 if (searchVisible) "关闭应用搜索" else "搜索应用",
             )
-        }
-    }
-    val fontScale = LocalDensity.current.fontScale
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        if (maxWidth < (235f * fontScale).dp) {
-            Column {
-                heading(Modifier.padding(top = 6.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.weight(1f)) { shapeControl() }
-                    searchControl()
-                }
-            }
-        } else {
-            Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-                heading(Modifier.weight(1f))
-                shapeControl()
-                searchControl()
-            }
         }
     }
 }
@@ -304,7 +361,7 @@ private fun PreviewHeader(
 @Composable
 private fun PackSource(
     state: ConverterUiState,
-    resolvedPreviews: Int,
+    matchedCount: Int,
     manage: () -> Unit,
     importPack: () -> Unit,
     openCatalogSettings: () -> Unit,
@@ -313,12 +370,20 @@ private fun PackSource(
     val hasPacks = state.iconPacks.isNotEmpty()
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         if (pack != null || hasPacks) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                Column(Modifier.weight(1f)) {
-                    SecondaryText("当前图标包")
-                    Text(pack?.displayName ?: "尚未选择图标包", style = MaterialTheme.typography.titleLarge)
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 64.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        pack?.displayName ?: "尚未选择图标包",
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                     if (pack != null && !pack.diagnostics.resourceIndexFailed) {
-                        SecondaryText("已匹配 $resolvedPreviews / ${state.launcherActivityCount} 个桌面组件")
+                        SecondaryText("已匹配 $matchedCount / ${state.launcherActivityCount} 个桌面组件")
                     }
                 }
                 TextButton(onClick = manage, modifier = Modifier.heightIn(min = 48.dp)) { Text("管理") }
@@ -335,7 +400,7 @@ private fun PackSource(
                 }
             pack != null && pack.entries.isEmpty() ->
                 SecondaryText("这个图标包没有可用资源；可在管理中选择其他包。")
-            pack != null && resolvedPreviews == 0 ->
+            pack != null && matchedCount == 0 ->
                 SecondaryText("未匹配到图标；可点按应用来手动选择资源。")
             pack != null -> Unit
             hasPacks -> SecondaryText("已导入的图标包仍保留；在管理中选择一个以预览匹配。")
@@ -354,10 +419,18 @@ private fun PackSource(
 @Composable
 private fun MaterialSource(monet: MonetUiState, total: Int, onClick: () -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            Column(Modifier.weight(1f)) {
-                SecondaryText("颜色来源")
-                Text(materialColorModeLabel(monet.style.colorMode), style = MaterialTheme.typography.titleLarge)
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 64.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    materialColorModeLabel(monet.style.colorMode),
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
                 val status = if (monet.available) {
                     "已生成 ${monet.generated.size} / $total 个桌面组件 · ${if (monet.dark) "深色" else "浅色"}"
                 } else "尚未生成 · 下方显示应用原图"
@@ -437,14 +510,34 @@ internal fun WorkbenchPreviewTile(
     status: String?,
     accented: Boolean = false,
     enabled: Boolean = true,
-    iconSize: Dp = 72.dp,
+    iconSize: Dp = 64.dp,
+    announcedStatus: String? = status,
     onClick: () -> Unit,
 ) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed && enabled) 0.97f else 1f,
+        animationSpec = spring(dampingRatio = 0.85f, stiffness = 600f),
+        label = "tilePress",
+    )
     Column(
         Modifier.fillMaxWidth()
+            .padding(horizontal = 2.dp, vertical = 2.dp)
+            .graphicsLayer { scaleX = scale; scaleY = scale }
             .clip(WorkbenchControlShape)
-            .clickable(enabled = enabled, role = Role.Button, onClickLabel = "选择图标", onClick = onClick)
-            .padding(horizontal = 2.dp, vertical = 4.dp),
+            .clickable(
+                interactionSource = interaction,
+                indication = LocalIndication.current,
+                enabled = enabled,
+                role = Role.Button,
+                onClickLabel = "选择图标",
+                onClick = onClick,
+            )
+            .semantics(mergeDescendants = true) {
+                announcedStatus?.let { contentDescription = "$label，$it" }
+            }
+            .padding(vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
@@ -456,7 +549,7 @@ internal fun WorkbenchPreviewTile(
         )
         status?.let {
             Text(
-                it, style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.Center,
+                it, style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.Center, maxLines = 1,
                 color = if (accented) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
