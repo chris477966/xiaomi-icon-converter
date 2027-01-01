@@ -47,8 +47,10 @@ data class IconVisualProfile(
 
     companion object {
         const val CANVAS = 250f
-        /** Initial experiment profile; not a locked release default. */
+        /** Initial experiment profile (0.95 target); not a locked release default. */
         val DEFAULT = IconVisualProfile()
+        /** Upper-bound candidate profile (0.98 target) used for A/B comparison before locking defaults. */
+        val CANDIDATE_0_98 = IconVisualProfile(targetContentRatio = 0.98f)
         val DISABLED = IconVisualProfile(targetContentRatio = 1f, minScale = 1f, maxScale = 1f)
     }
 }

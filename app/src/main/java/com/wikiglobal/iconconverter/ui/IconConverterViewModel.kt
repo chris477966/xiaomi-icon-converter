@@ -70,6 +70,7 @@ import com.wikiglobal.iconconverter.parser.IconPackParser
 import com.wikiglobal.iconconverter.renderer.IconRenderer
 import com.wikiglobal.iconconverter.renderer.AdaptiveIconPackRenderer
 import com.wikiglobal.iconconverter.renderer.IconAlphaAnalyzer
+import com.wikiglobal.iconconverter.renderer.IconVisualNormalizer
 import com.wikiglobal.iconconverter.renderer.IconVisualProfile
 import com.wikiglobal.iconconverter.hyperos.IconShape
 import com.wikiglobal.iconconverter.repository.InstalledAppsRepository
@@ -721,21 +722,22 @@ class IconConverterViewModel(application: Application) : AndroidViewModel(applic
     }
 
     /** Runs once after app/pack changes; no Lazy item may load or rasterize a Drawable. */
-    /** SIZE-02 experimental profile: 0.95 initial target, not a locked release default. */
-    private val iconVisualProfile = IconVisualProfile.DEFAULT
+    /** SIZE-02 experimental profile: 0.98 candidate under A/B evaluation; not a locked release default. */
+    private val iconVisualProfile = IconVisualProfile.CANDIDATE_0_98
 
     /**
-     * Deterministic pack-level visual scale sampled from up to 16 matched drawables. Preview and apply
-     * call this on the same matches, so both render with identical normalization geometry.
+     * Deterministic pack-level visual scale: median ideal scale over every matched drawable of the
+     * selection (no fixed-size sampling, which skewed toward larger glyphs). Preview and apply call
+     * this on the same matches, so both render with identical normalization geometry.
      */
     private fun iconPackVisualScale(matches: List<IconMatch>, packs: Map<String, IconPack>, fallback: IconPack?): Float {
-        val sample = ArrayList<android.graphics.drawable.Drawable>(16)
+        val boxes = ArrayList<com.wikiglobal.iconconverter.renderer.ContentBox?>(matches.size)
         for (match in matches) {
-            if (sample.size >= 16) break
             val source = packs[match.sourceIconPackId] ?: fallback ?: continue
-            source.loadMatchedDrawable(match)?.let { sample += it }
+            val drawable = source.loadMatchedDrawable(match) ?: continue
+            boxes += IconAlphaAnalyzer.legacyContentBox(drawable, iconVisualProfile.alphaThreshold)
         }
-        return if (sample.isEmpty()) 1f else IconAlphaAnalyzer.packScaleFor(sample, iconVisualProfile)
+        return if (boxes.isEmpty()) 1f else IconVisualNormalizer.packScale(boxes, iconVisualProfile)
     }
 
     private fun prepareIconPackPreviews(matches: List<IconMatch>, pack: IconPack?, shape: IconShape, packs: Map<String, IconPack> = emptyMap()): IconPackPreviewBitmaps {
