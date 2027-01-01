@@ -122,12 +122,11 @@ fun IconConverterScreen(
             }
         },
         snackbarHost = {
-            // Without a bottom bar the snackbar would otherwise sit under the system navigation area.
-            SnackbarHost(
-                snackbar,
-                modifier = if (showActionBar) Modifier
-                else Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)),
-            )
+            // Horizontal safe area always applies; without a bottom bar the snackbar would otherwise
+            // also sit under the system navigation area.
+            val snackbarSides = if (showActionBar) WindowInsetsSides.Horizontal
+            else WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom
+            SnackbarHost(snackbar, modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(snackbarSides)))
         },
         bottomBar = {
             if (showActionBar && action != null) {

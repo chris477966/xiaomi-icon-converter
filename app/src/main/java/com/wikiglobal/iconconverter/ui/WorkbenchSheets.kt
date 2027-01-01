@@ -215,10 +215,12 @@ internal fun IconPickerSheet(
                 key = { "entry:${it.iconPackId}:${it.resourceType}/${it.resourceName}:${it.resourceIdentifier}" },
             ) { entry ->
                 val samePack = match?.sourceIconPackId == null || match.sourceIconPackId == entry.iconPackId
-                val selected = match != null && samePack && (
-                    (match.resourceIdentifier != 0 && match.resourceIdentifier == entry.resourceIdentifier) ||
-                        match.drawableName == entry.resourceName
-                    )
+                val selected = match != null && samePack && if (match.resourceIdentifier != 0) {
+                    // With a resource id only the id decides, so same-name entries with another id are not ticked.
+                    match.resourceIdentifier == entry.resourceIdentifier
+                } else {
+                    match.drawableName == entry.resourceName
+                }
                 IconEntryTile(entry, pickerPack, selected, choose)
             }
         }
