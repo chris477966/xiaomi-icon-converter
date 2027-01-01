@@ -240,6 +240,31 @@ class ThemeBackupManagerTest {
         assertEquals(0, f.removals)
     }
 
+    @Test fun failedPublishDoesNotClaimIdenticalExternalOverlay() {
+        val f = defaults()
+        val competing = object : ThemeRootExecutor by f.root {
+            override fun createOverlay(localArchive: File, metadata: ThemeFileMetadata): RootOperation {
+                f.overlay = metadata.copy(sha256 = HyperOs3ThemePatcher.sha256(localArchive))
+                return RootOperation(false, "already exists", RootOperationFailure.MV_FAIL)
+            }
+        }
+        val manager = ThemeBackupManager(f.dir, competing, f.store)
+        assertTrue(manager.install(f.patched, "pack", "ICON_PACK", null).isFailure)
+        assertNull(f.store.load()?.pendingSha)
+        assertTrue(f.manager().ownershipState() is ThemeOwnershipState.ExternalChanged)
+        assertTrue(f.manager().restore().isFailure)
+        assertEquals(0, f.removals)
+    }
+
+    @Test fun failedPublishDoesNotClaimIdenticalExternalArchive() {
+        val f = fixture("publish-conflict")
+        f.fake.atomicResults += RootOperation(false, "external change", RootOperationFailure.MV_FAIL)
+        assertTrue(f.manager.install(f.patched, "pack", "ICON_PACK", null).isFailure)
+        assertNull(f.store.load()?.lastInstalledSha256)
+        assertTrue(f.manager.restore().isFailure)
+        assertEquals(1, f.fake.atomicWrites)
+    }
+
     @Test fun defaultThemeRollbackRemovesOnlyVerifiedNewOverlay() {
         val f = defaults()
         f.corruptMode = true

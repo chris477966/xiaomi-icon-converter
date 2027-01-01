@@ -59,7 +59,7 @@ interface ThemeRootExecutor {
         RootOperation(false, "Default overlay unsupported")
     fun removeOverlay(expectedSha: String): Boolean = false
     fun replaceOwned(localArchive: File, original: ThemeFileMetadata, expectedSha: String): RootOperation {
-        if (inspect(SuThemeRootExecutor.ACTIVE_ICONS)?.sha256 != expectedSha) return RootOperation(false, "主题已变化")
+        if (inspect(SuThemeRootExecutor.ACTIVE_ICONS)?.sha256 != expectedSha) return RootOperation(false, "主题已变化", RootOperationFailure.MV_FAIL)
         return atomicInstall(localArchive, SuThemeRootExecutor.ACTIVE_ICONS, original)
     }
     fun refreshIconCache(): RootOperation
@@ -116,13 +116,13 @@ class SuThemeRootExecutor : ThemeRootExecutor {
 
     private fun installArchive(localArchive: File, target: String, original: ThemeFileMetadata, createOnly: Boolean, expectedCurrent: String = original.sha256): RootOperation {
         require(target == ACTIVE_ICONS) { "Only the active icons archive may be changed" }
-        val staged = "/data/system/theme/.xiaomi_icon_converter_icons.new"
+        val staged = "/data/system/theme/.xiaomi_icon_converter_icons-${java.util.UUID.randomUUID()}.new"
         val expectedSha = HyperOs3ThemePatcher.sha256(localArchive)
         val context = q(original.selinuxContext)
         val targetPath = q(target)
         val publish = if (createOnly) {
             // A hard link fails if another theme appeared during staging.
-            "ln $staged $targetPath && unlink $staged"
+            "ln $staged $targetPath && { unlink $staged || true; }"
         } else {
             require(expectedCurrent.matches(Regex("[a-f0-9]{64}")))
             "test -f $targetPath && test ! -L $targetPath && sha256sum $targetPath | grep -q '^$expectedCurrent ' && mv $staged $targetPath"

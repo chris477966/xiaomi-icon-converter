@@ -129,6 +129,14 @@ class ThemeBackupManager(private val filesDir: File, private val root: ThemeRoot
         val result = if (session.originallyAbsent && session.lastInstalledSha256 == null)
             root.createOverlay(patched, session.original)
         else root.replaceOwned(patched, session.original, session.lastInstalledSha256 ?: session.original.sha256)
+        // A competing writer may publish byte-identical data before our guarded move.
+        // A known pre-publication failure must revoke the pending digest even then.
+        if (!result.success && !result.targetMayHaveChanged && result.failure in setOf(
+                RootOperationFailure.COPY_FAIL, RootOperationFailure.STAGED_SHA_FAIL, RootOperationFailure.MV_FAIL
+            )) {
+            store.save(session)
+            error("未写入主题，请检查当前图标是否已更换：${result.failure}")
+        }
         // The system's inspected postcondition is authoritative. A recoverable root
         // warning (notably restorecon's exit code) cannot override five exact matches.
         val installed = root.inspect(SuThemeRootExecutor.ACTIVE_ICONS)
