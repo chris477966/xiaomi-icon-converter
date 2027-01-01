@@ -452,7 +452,7 @@ class IconConverterViewModel(application: Application) : AndroidViewModel(applic
                     ?: packs.firstOrNull()?.id
                 val state = _uiState.value.copy(loading = false, catalogDamaged = false,
                     iconPacks = packs, activeIconPackId = active, packIssues = iconPackProvider.issues,
-                    iconPickerApp = null, message = "已备份原目录，恢复 ${packs.size} 个图标包")
+                    iconPickerApp = null, message = "已重建目录，恢复 ${packs.size} 个图标包")
                 recomputeMatches(state, apps, packs, active)
             } catch (failure: Exception) {
                 if (failure is kotlinx.coroutines.CancellationException) throw failure
@@ -478,7 +478,7 @@ class IconConverterViewModel(application: Application) : AndroidViewModel(applic
                     message = failure.message ?: "删除失败，已保留映射") }
                 return@launch
             }
-            val state = _uiState.value.copy(packIssues = iconPackProvider.issues, iconPacks = remaining, iconPack = remaining.firstOrNull { it.id == active }, activeIconPackId = active, iconPickerApp = null)
+            val state = _uiState.value.copy(catalogDamaged = iconPackProvider.catalogDamaged, packIssues = iconPackProvider.issues, iconPacks = remaining, iconPack = remaining.firstOrNull { it.id == active }, activeIconPackId = active, iconPickerApp = null)
             recomputeMatches(state, state.matches.map { it.app }, remaining, active)
         }
     }

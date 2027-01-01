@@ -91,4 +91,76 @@ class CatalogRecoveryTest {
         assertEquals(raw, prefs.getString("packs", null))
         assertEquals("A", source.readText())
     }
+
+    private fun importPack(provider: IconPackProvider, id: String) {
+        val source = File(context.cacheDir, "incoming.apk").apply { writeText(id) }
+        val uri = Uri.fromFile(source)
+        FileInputStream(source).use {
+            Shadows.shadowOf(context.contentResolver).registerInputStream(uri, it)
+            assertEquals(id, provider.import(uri).id)
+        }
+    }
+
+    @Test fun replacementOnlyReclaimsVerifiedExclusiveApk() {
+        val provider = newProvider()
+        importPack(provider, "A")
+        val old = provider.sourceFile("A")!!
+        importPack(provider, "A")
+        assertFalse(old.exists())
+        val changed = provider.sourceFile("A")!!.apply { writeText("changed") }
+        importPack(provider, "A")
+        assertEquals("changed", changed.readText())
+        assertEquals("A", provider.sourceFile("A")!!.readText())
+    }
+
+    @Test fun forgedRecordWithCorrectDigestCannotDeleteAnotherPackage() {
+        val provider = newProvider()
+        importPack(provider, "B")
+        val old = provider.sourceFile("B")!!
+        val records = org.json.JSONArray(prefs.getString("packs", null))
+        records.getJSONObject(0).put("id", "A").put("packageName", "A")
+        prefs.edit().putString("packs", records.toString()).commit()
+        importPack(provider, "A")
+        assertEquals("B", old.readText())
+        assertTrue(provider.catalogDamaged)
+    }
+
+    @Test fun sharedPathSurvivesReplacementAndExplicitRemoval() {
+        val provider = newProvider()
+        importPack(provider, "A")
+        fun alias(): File {
+            val old = provider.sourceFile("A")!!
+            val records = org.json.JSONArray(prefs.getString("packs", null))
+            val ref = org.json.JSONObject().put("id", "other").put("path", old.path)
+            prefs.edit().putString("packs", org.json.JSONArray().put(records.getJSONObject(
+                (0 until records.length()).first { records.getJSONObject(it).getString("id") == "A" }
+            )).put(ref).toString()).commit()
+            return old
+        }
+        val first = alias()
+        importPack(provider, "A")
+        assertEquals("A", first.readText())
+        val second = alias()
+        provider.delete("A")
+        assertEquals("A", second.readText())
+        assertEquals(second, provider.sourceFile("other"))
+    }
+
+    @Test fun missingEmptyPartialAndMisboundIndexesCanBeRebuilt() {
+        val a = File(root, "a.apk").apply { writeText("A") }
+        val b = File(root, "b.apk").apply { writeText("B") }
+        for (raw in listOf(null, "[]", """[{"id":"A","path":"$a"}]""",
+                """[{"id":"B","path":"$a"},{"id":"A","path":"$b"}]""")) {
+            prefs.edit().putString("packs", raw).putString("activeId", "B").commit()
+            val provider = newProvider()
+            provider.loadPersisted()
+            assertTrue(provider.catalogDamaged)
+            assertEquals(raw, prefs.getString("packs", null))
+            assertEquals(setOf("A", "B"), provider.rebuildCatalog().map { it.id }.toSet())
+            assertEquals(a, provider.sourceFile("A"))
+            assertEquals(b, provider.sourceFile("B"))
+            assertEquals("B", provider.activeId())
+            assertFalse(provider.catalogDamaged)
+        }
+    }
 }

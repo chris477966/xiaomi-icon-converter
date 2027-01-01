@@ -976,14 +976,14 @@ private fun SystemToolsScreen(
     if (state.catalogDamaged) item {
         var confirm by remember { mutableStateOf(false) }
         Column {
-            Text("图标包目录损坏", style = MaterialTheme.typography.titleMedium)
-            Text("请先重建本地目录，再导入或删除图标包。", style = MaterialTheme.typography.bodySmall)
+            Text("图标包目录需要检查", style = MaterialTheme.typography.titleMedium)
+            Text("可从本地 APK 重建缺失或异常的目录。", style = MaterialTheme.typography.bodySmall)
             TextButton({ confirm = true }, enabled = !state.loading && !state.themeOperationRunning) { Text("重建图标包目录") }
         }
         if (confirm) AlertDialog(
             onDismissRequest = { confirm = false },
             title = { Text("重建图标包目录？") },
-            text = { Text("先备份损坏的目录，再扫描应用内的 APK。同包名优先使用最新有效文件。若没有有效文件，将建立空目录供重新导入。原文件、手动映射和当前选择都会保留。") },
+            text = { Text("如有原目录会先备份，再扫描应用内的 APK。同包名优先使用最新有效文件。若没有有效文件，将建立空目录供重新导入。原文件、手动映射和当前选择都会保留。") },
             confirmButton = { TextButton({ confirm = false; rebuildCatalog() }) { Text("备份并重建") } },
             dismissButton = { TextButton({ confirm = false }) { Text("取消") } }
         )

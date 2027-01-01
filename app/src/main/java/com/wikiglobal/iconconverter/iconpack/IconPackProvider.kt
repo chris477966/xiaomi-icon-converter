@@ -27,7 +27,8 @@ class IconPackProvider(private val context: Context,
     private val catalogCache = LinkedHashMap<String, JSONObject>()
     private var catalogLoaded = false
     private var cachedRaw: String? = null
-    val catalogDamaged: Boolean get() = !catalogLoaded
+    private var needsRepair = false
+    val catalogDamaged: Boolean get() = !catalogLoaded || needsRepair
 
     private val failures = linkedMapOf<String, String>()
     val issues get() = failures.map { (id, reason) -> "$id · $reason" }
@@ -43,12 +44,12 @@ class IconPackProvider(private val context: Context,
             } ?: error("无法读取所选图标包")
             val parsed = parse(temp)
             check(parsed.entries.isNotEmpty()) { "未找到可用资源" }
-            val previous = sourceFile(parsed.id)
+            val previous = catalogArray().singleOrNull { it.optString("id") == parsed.id }
             val destination = File(root, "${safe(parsed.packageName)}-${java.util.UUID.randomUUID()}.apk")
             check(temp.renameTo(destination)) { "无法保存图标包" }
             val stable = try {
                 parse(destination).also {
-                    check(it.id == parsed.id && it.entries.size == parsed.entries.size)
+                    check(it.id == parsed.id && it.packageName == it.id && it.entries.size == parsed.entries.size)
                     saveCatalog(it, destination)
                 }
             } catch (failure: Exception) {
@@ -58,7 +59,10 @@ class IconPackProvider(private val context: Context,
             loaded[stable.id] = stable
             failures.remove(stable.id)
             setActiveId(stable.id)
-            if (previous?.parentFile == root) previous.delete()
+            if (previous != null && !removeExclusiveApk(previous, stable.id)) {
+                failures[stable.id] = "无法确认旧 APK 的独占归属，已保留"
+                needsRepair = true
+            }
             return stable
         } finally { temp.delete() }
     }
@@ -68,6 +72,9 @@ class IconPackProvider(private val context: Context,
         val packs = catalogArray()
         loaded.clear()
         failures.clear()
+        val paths = packs.map { it.optString("path") }.toSet()
+        needsRepair = paths.size != packs.size ||
+            root.listFiles()?.any { isManagedApk(it) && it.absolutePath !in paths } == true
         if (!catalogLoaded) failures["图标包目录"] = "索引损坏"
         for (item in packs) {
             val id = item.optString("id")
@@ -82,17 +89,22 @@ class IconPackProvider(private val context: Context,
                     failures[id] = "包名不匹配或格式不支持"
                     continue
                 }
+                val signature = item.optString("signature")
+                val conflict = (signature.isNotBlank() && sha256(file) != signature) ||
+                    item.optString("packageName", id) != parsed.packageName
+                if (conflict) failures[id] = "目录与本地 APK 不一致，已保留原记录"
                 val cached = runCatching {
-                    if (sha256(file) != item.optString("signature") || item.optInt("indexVersion") != 2) return@runCatching null
+                    if (signature.isBlank() || item.optInt("indexVersion") != 2) return@runCatching null
                     readEntries(item.getJSONArray("entries"), id).takeIf { it == parsed.entries }
                 }.getOrNull()
-                if (cached == null) runCatching { saveCatalog(parsed, file) }.onFailure { failures[id] = "索引更新失败，当前使用 APK 解析结果" }
+                if (!needsRepair && !conflict && cached == null) runCatching { saveCatalog(parsed, file) }.onFailure { failures[id] = "索引更新失败，当前使用 APK 解析结果" }
                 loaded[id] = parsed
                 result += parsed
             } catch (failure: Exception) {
                 failures[id] = "读取失败（${failure.javaClass.simpleName}）"
             }
         }
+        if (failures.isNotEmpty() && root.listFiles()?.any(::isManagedApk) == true) needsRepair = true
         return result
     }
 
@@ -111,7 +123,32 @@ class IconPackProvider(private val context: Context,
         publish(records - record, cachedRaw, clearActive = activeId() == id)
         loaded.remove(id)
         failures.remove(id)
-        if (!previous.delete()) failures[id] = "已从目录移除，源文件未能删除"
+        if (!removeExclusiveApk(record, id)) {
+            failures[id] = "已从目录移除，无法确认独占归属，已保留 APK"
+            needsRepair = true
+        }
+    }
+
+    // Only reclaim an old file after the replacement catalog has been committed.
+    // Missing records, unreadable paths and aliases all fail closed.
+    private fun removeExclusiveApk(record: JSONObject, id: String): Boolean = try {
+        val file = File(record.getString("path"))
+        check(record.getString("id") == id && record.getString("packageName") == id)
+        check(isManagedApk(file))
+        val digest = record.getString("signature")
+        check(sha256(file) == digest)
+        val pack = parse(file)
+        check(pack.id == id && pack.packageName == id && pack.entries.isNotEmpty())
+        synchronized(catalog) {
+            check(catalogLoaded && catalog.getString("packs", null) == cachedRaw)
+            for (other in catalogCache.values) {
+                val path = File(other.getString("path"))
+                check(!java.nio.file.Files.isSameFile(file.toPath(), path.toPath()))
+            }
+            isManagedApk(file) && sha256(file) == digest && file.delete()
+        }
+    } catch (_: Exception) {
+        false
     }
 
     private fun isManagedApk(file: File): Boolean =
@@ -121,16 +158,9 @@ class IconPackProvider(private val context: Context,
 
     /** Explicit recovery only. Never erase APKs, assignments or the user's selected pack. */
     @Synchronized fun rebuildCatalog(): List<IconPack> {
-        catalogArray()
-        check(!catalogLoaded) { "目录已恢复，无需重建" }
-        val damaged = catalog.all["packs"] ?: error("未找到损坏的目录")
-        val dir = File(context.filesDir, "catalog-backups")
-        check(dir.isDirectory || dir.mkdirs()) { "无法建立目录备份，未做更改" }
-        val backup = File.createTempFile("catalog-", ".bak", dir)
-        val bytes = damaged.toString().toByteArray()
-        backup.outputStream().use { it.write(bytes); it.fd.sync() }
-        check(backup.readBytes().contentEquals(bytes)) { "目录备份校验失败" }
-
+        val previous = catalogArray()
+        val damaged = catalog.all["packs"]
+        check(!catalogLoaded || damaged == cachedRaw) { "目录已变化，请重试" }
         val files = if (java.nio.file.Files.notExists(root.toPath())) emptyList() else
             checkNotNull(root.listFiles()) { "图标包目录不可读" }.filter(::isManagedApk)
                 .sortedWith(compareByDescending<File> { it.lastModified() }.thenBy { it.name })
@@ -155,7 +185,19 @@ class IconPackProvider(private val context: Context,
                 skipped[file.name] = "无法校验，已保留原文件"
             }
         }
+        check(!catalogLoaded || previous.associate { it.getString("id") to it.toString() } !=
+            records.associate { it.getString("id") to it.toString() }) { "目录已是最新，无需重建" }
+        if (damaged != null) {
+            val dir = File(context.filesDir, "catalog-backups")
+            check(dir.isDirectory || dir.mkdirs()) { "无法建立目录备份，未做更改" }
+            val backup = File.createTempFile("catalog-", ".bak", dir)
+            val bytes = damaged.toString().toByteArray()
+            backup.outputStream().use { it.write(bytes); it.fd.sync() }
+            check(backup.readBytes().contentEquals(bytes)) { "目录备份校验失败" }
+        }
+
         publish(records, damaged)
+        needsRepair = false
         loaded.clear()
         loaded.putAll(restored)
         failures.clear()
