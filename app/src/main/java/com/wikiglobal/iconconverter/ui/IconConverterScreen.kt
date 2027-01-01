@@ -4,6 +4,10 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -52,8 +56,8 @@ import com.wikiglobal.iconconverter.model.InstalledApp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-private val CardShape = RoundedCornerShape(24.dp)
-private val ControlShape = RoundedCornerShape(18.dp)
+private val CardShape @Composable get() = RoundedCornerShape(if (monetUI) 30.dp else 22.dp)
+private val ControlShape @Composable get() = RoundedCornerShape(if (monetUI) 32.dp else 15.dp)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -91,7 +95,7 @@ fun IconConverterScreen(
     onConfirmRebase: () -> Unit,
     onDismissRebase: () -> Unit,
 ) {
-    var tools by remember { mutableStateOf(false) }
+    var tools by rememberSaveable { mutableStateOf(false) }
     var managePacks by remember { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
     val canApply = (
@@ -113,7 +117,7 @@ fun IconConverterScreen(
         containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets.safeDrawing,
         topBar = {
-            AppleHeader(
+            WorkspaceHeader(
                 settings = tools,
                 onBack = { tools = false },
                 onSettings = { tools = true },
@@ -124,6 +128,7 @@ fun IconConverterScreen(
             if (!tools) {
                 GlassBottomDock(
                     selectedMode = state.themeMode,
+                    showApply = state.iconPack != null || state.themeMode == ThemeMode.MATERIAL_YOU,
                     onMode = onThemeMode,
                     applyLabel = if (state.rootAvailable) "应用并重启桌面" else "检查 Root 并继续",
                     applyEnabled = canApply && !state.themeOperationRunning,
@@ -151,6 +156,10 @@ fun IconConverterScreen(
             Box(Modifier.padding(padding).fillMaxSize()) {
                 when (state.themeMode) {
                     ThemeMode.ICON_PACK -> Column(Modifier.fillMaxSize()) {
+                        if (state.iconPack == null) {
+                            ImportCover(onSelect, state.loading)
+                            return@Column
+                        }
                         SourceCard(state, onSelect, { managePacks = true })
                         IconPackScreen(
                             state = state,
@@ -205,7 +214,7 @@ fun IconConverterScreen(
 }
 
 @Composable
-private fun AppleHeader(settings: Boolean, onBack: () -> Unit, onSettings: () -> Unit) {
+private fun WorkspaceHeader(settings: Boolean, onBack: () -> Unit, onSettings: () -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -219,12 +228,12 @@ private fun AppleHeader(settings: Boolean, onBack: () -> Unit, onSettings: () ->
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
                 Text("设置", style = MaterialTheme.typography.displaySmall)
-                Text("系统与主题维护", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("外观与主题维护", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         } else {
             Column(Modifier.weight(1f)) {
                 Text("HyperIcon", style = MaterialTheme.typography.displaySmall)
-                Text("让桌面图标回到同一种语言", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("桌面图标工作室", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             GlassIconButton(onSettings) { Icon(Icons.Filled.Settings, contentDescription = "设置") }
         }
@@ -234,10 +243,10 @@ private fun AppleHeader(settings: Boolean, onBack: () -> Unit, onSettings: () ->
 @Composable
 private fun GlassIconButton(onClick: () -> Unit, content: @Composable () -> Unit) {
     Surface(
-        modifier = Modifier.size(46.dp).shadow(8.dp, CircleShape),
+        modifier = Modifier.size(48.dp).shadow(if (monetUI) 0.dp else 4.dp, CircleShape),
         onClick = onClick,
         shape = CircleShape,
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+        color = if (monetUI) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
     ) { Box(contentAlignment = Alignment.Center) { content() } }
 }
@@ -245,26 +254,27 @@ private fun GlassIconButton(onClick: () -> Unit, content: @Composable () -> Unit
 @Composable
 private fun GlassBottomDock(
     selectedMode: ThemeMode,
+    showApply: Boolean,
     onMode: (ThemeMode) -> Unit,
     applyLabel: String,
     applyEnabled: Boolean,
     onApply: () -> Unit,
 ) {
-    val glassShape = RoundedCornerShape(32.dp)
+    val glassShape = RoundedCornerShape(if (monetUI) 36.dp else 28.dp)
     Surface(
         modifier = Modifier
             .navigationBarsPadding()
             .padding(horizontal = 16.dp, vertical = 10.dp)
             .fillMaxWidth()
-            .shadow(20.dp, glassShape),
+            .shadow(if (monetUI) 0.dp else 10.dp, glassShape),
         shape = glassShape,
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f),
+        color = if (monetUI) MaterialTheme.colorScheme.surfaceContainer else MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f)),
     ) {
         Box(
             Modifier.background(
                 Brush.verticalGradient(
-                    listOf(Color.White.copy(alpha = 0.16f), MaterialTheme.colorScheme.surface.copy(alpha = 0.04f)),
+                    listOf(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.035f), Color.Transparent),
                 ),
             ),
         ) {
@@ -275,11 +285,11 @@ private fun GlassBottomDock(
                         ModeSegment("Material You", selectedMode == ThemeMode.MATERIAL_YOU, { onMode(ThemeMode.MATERIAL_YOU) }, Modifier.weight(1f))
                     }
                 }
-                Button(
+                if (showApply) Button(
                     onClick = onApply,
                     enabled = applyEnabled,
                     modifier = Modifier.fillMaxWidth().height(50.dp),
-                    shape = RoundedCornerShape(20.dp),
+                    shape = ControlShape,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.primary,
                         contentColor = MaterialTheme.colorScheme.onPrimary,
@@ -295,17 +305,18 @@ private fun GlassBottomDock(
 @Composable
 private fun ModeSegment(text: String, selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
     Surface(
-        modifier = modifier.height(40.dp),
+        modifier = modifier.heightIn(min = 48.dp),
         onClick = onClick,
         shape = RoundedCornerShape(18.dp),
-        color = if (selected) MaterialTheme.colorScheme.surface else Color.Transparent,
-        shadowElevation = if (selected) 3.dp else 0.dp,
+        color = animateColorAsState(if (!selected) Color.Transparent else if (monetUI)
+            MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface, label = "mode").value,
+        shadowElevation = if (selected && !monetUI) 3.dp else 0.dp,
     ) {
         Box(contentAlignment = Alignment.Center) {
             Text(
                 text,
                 style = MaterialTheme.typography.labelLarge,
-                color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                color = if (selected && monetUI) MaterialTheme.colorScheme.onPrimaryContainer else if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
     }
@@ -313,7 +324,7 @@ private fun ModeSegment(text: String, selected: Boolean, onClick: () -> Unit, mo
 
 @Composable
 private fun SourceCard(state: ConverterUiState, select: () -> Unit, manage: () -> Unit) {
-    AppleCard(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+    Panel(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
         Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -332,7 +343,7 @@ private fun SourceCard(state: ConverterUiState, select: () -> Unit, manage: () -
                         }
                     }
                 }
-                StatusDot(active = state.iconPack != null)
+                PackArtwork(Modifier.size(84.dp, 64.dp))
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(select, shape = ControlShape, contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp)) {
@@ -373,28 +384,24 @@ private fun IconPackScreen(
             }
             OptionPill(shapeLabel(state.iconPackStyle.shape)) { shapeSheet = true }
         }
-        if (state.iconPack == null) {
-            EmptyState("还没有图标包", "从上方导入一个 APK，即可开始预览与匹配。", Modifier.fillMaxSize())
-        } else {
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(3),
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(bottom = 20.dp),
-                verticalArrangement = Arrangement.spacedBy(18.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                items(state.matches, key = { componentPreviewKey(it.app.packageName, it.app.launcherActivity) }) { match ->
-                    val previewKey = componentPreviewKey(match.app.packageName, match.app.launcherActivity)
-                    IconPackAppTile(
-                        label = match.app.label,
-                        bitmap = state.iconPreviews.target[previewKey] ?: state.iconPreviews.original[previewKey],
-                        assignmentType = match.assignmentType,
-                        matched = match.drawableName != null,
-                        enabled = state.iconPack?.entries?.isNotEmpty() == true,
-                        onClick = { openPicker(match.app) },
-                        onRestore = { restoreAutomatic(match.app.packageName) },
-                    )
-                }
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(3),
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(bottom = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            items(state.matches, key = { componentPreviewKey(it.app.packageName, it.app.launcherActivity) }) { match ->
+                val previewKey = componentPreviewKey(match.app.packageName, match.app.launcherActivity)
+                IconPackAppTile(
+                    label = match.app.label,
+                    bitmap = state.iconPreviews.target[previewKey] ?: state.iconPreviews.original[previewKey],
+                    assignmentType = match.assignmentType,
+                    matched = match.drawableName != null,
+                    enabled = state.iconPack?.entries?.isNotEmpty() == true,
+                    onClick = { openPicker(match.app) },
+                    onRestore = { restoreAutomatic(match.app.packageName) },
+                )
             }
         }
     }
@@ -594,7 +601,7 @@ private fun MaterialYouScreen(
                         Text("Material You", style = MaterialTheme.typography.headlineSmall)
                         Text("统一配色，同时保留每个 App 的辨识度", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    AppleCard(Modifier.fillMaxWidth()) {
+                    Panel(Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             SectionEyebrow("视觉样式")
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -957,21 +964,24 @@ private fun SystemToolsScreen(
     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
     verticalArrangement = Arrangement.spacedBy(18.dp),
 ) {
+    item { AppearanceControls() }
     item {
-        Column {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("自动适配新应用 · 仅试运行", Modifier.weight(1f))
-                Switch(state.autoAdaptEnabled, setAutoAdapt)
-            }
-            Text("仅分析安装和更新事件，不修改系统主题。", style = MaterialTheme.typography.bodySmall)
-            if (state.autoAdaptEnabled) {
-                Text(if (state.pendingCount > 0) "已检测到 ${state.pendingCount} 个待分析事件" else "暂无待分析事件")
-                Text("系统可能限制事件送达，回到前台时会补查。", style = MaterialTheme.typography.bodySmall)
-            }
-            with(state.autoAdaptSummary) {
-                if (timestamp > 0) Text("上次分析已完成，未应用到桌面。共 $packageCount 个应用 · 匹配 $matchedCount 个组件 · 阻止 $blockedCount 个应用")
-                else Text("尚无分析报告")
-                TextButton(exportAutoAdapt, enabled = timestamp > 0) { Text("导出自动适配报告") }
+        Panel(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("自动适配新应用 · 仅试运行", Modifier.weight(1f))
+                    Switch(state.autoAdaptEnabled, setAutoAdapt)
+                }
+                Text("仅分析安装和更新事件，不修改系统主题。", style = MaterialTheme.typography.bodySmall)
+                if (state.autoAdaptEnabled) {
+                    Text(if (state.pendingCount > 0) "已检测到 ${state.pendingCount} 个待分析事件" else "暂无待分析事件")
+                    Text("系统可能限制事件送达，回到前台时会补查。", style = MaterialTheme.typography.bodySmall)
+                }
+                with(state.autoAdaptSummary) {
+                    if (timestamp > 0) Text("上次分析已完成，未应用到桌面。共 $packageCount 个应用 · 匹配 $matchedCount 个组件 · 阻止 $blockedCount 个应用")
+                    else Text("尚无分析报告")
+                    TextButton(exportAutoAdapt, enabled = timestamp > 0) { Text("导出自动适配报告") }
+                }
             }
         }
     }
@@ -1000,7 +1010,7 @@ private fun SystemToolsScreen(
                 summary.unroutedComponents == 0 && summary.entryConflicts == 0 &&
                 summary.launcherRefreshStatus == LauncherRefreshStatus.SUCCESS
         }
-        AppleCard(Modifier.fillMaxWidth()) {
+        Panel(Modifier.fillMaxWidth()) {
             Row(Modifier.padding(18.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     SectionEyebrow("系统权限")
@@ -1044,7 +1054,7 @@ private fun SystemToolsScreen(
 private fun SettingsGroup(title: String, content: @Composable () -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(title, Modifier.padding(horizontal = 4.dp), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        AppleCard(Modifier.fillMaxWidth()) {
+        Panel(Modifier.fillMaxWidth()) {
             Column { content() }
         }
     }
@@ -1102,7 +1112,7 @@ private fun CachedPreview(bitmap: android.graphics.Bitmap?, description: String,
 @Composable
 private fun MaterialStatusCard(monet: MonetUiState, total: Int, exportReport: () -> Unit) {
     val unavailable = remember(monet.sources) { monet.sources.values.count { it == MonetGlyphSource.UNAVAILABLE_LEGACY } }
-    AppleCard(Modifier.fillMaxWidth()) {
+    Panel(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
@@ -1182,20 +1192,20 @@ private fun MaterialAppTile(
 private fun PreviewTile(content: @Composable () -> Unit) {
     Surface(
         modifier = Modifier.size(92.dp),
-        shape = RoundedCornerShape(25.dp),
-        color = MaterialTheme.colorScheme.surface,
-        shadowElevation = 2.dp,
+        shape = if (monetUI) CircleShape else RoundedCornerShape(23.dp),
+        color = if (monetUI) MaterialTheme.colorScheme.surfaceContainer else MaterialTheme.colorScheme.surface,
+        shadowElevation = if (monetUI) 0.dp else 2.dp,
     ) { Box(contentAlignment = Alignment.Center) { content() } }
 }
 
 @Composable
-private fun AppleCard(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+private fun Panel(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     Surface(
         modifier = modifier,
         shape = CardShape,
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
-        shadowElevation = 1.dp,
+        color = if (monetUI) MaterialTheme.colorScheme.surfaceContainer else MaterialTheme.colorScheme.surface,
+        border = if (monetUI) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+        shadowElevation = if (monetUI) 0.dp else 1.dp,
         content = content,
     )
 }
@@ -1230,20 +1240,21 @@ private fun OptionPill(text: String, modifier: Modifier = Modifier, onClick: () 
 }
 
 @Composable
-private fun EmptyState(title: String, detail: String, modifier: Modifier = Modifier) {
-    Box(modifier, contentAlignment = Alignment.Center) {
-        AppleCard(Modifier.fillMaxWidth()) {
-            Column(
-                Modifier.padding(horizontal = 28.dp, vertical = 34.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Surface(Modifier.size(64.dp), shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.primaryContainer) {
-                    Box(contentAlignment = Alignment.Center) { Text("＋", fontSize = 30.sp, color = MaterialTheme.colorScheme.primary) }
-                }
-                Text(title, style = MaterialTheme.typography.titleLarge)
-                Text(detail, textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
+private fun ImportCover(select: () -> Unit, loading: Boolean) {
+    val colors = MaterialTheme.colorScheme
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(22.dp),
+        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+        PackArtwork(Modifier.fillMaxWidth(.82f).aspectRatio(1.4f))
+        Spacer(Modifier.height(28.dp))
+        Text(if (loading) "正在读取图标包" else "导入第一个图标包",
+            style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
+        Spacer(Modifier.height(8.dp))
+        Text("选择 APK 文件，预览应用匹配效果。", style = MaterialTheme.typography.bodyMedium,
+            color = colors.onSurfaceVariant, textAlign = TextAlign.Center)
+        Spacer(Modifier.height(22.dp))
+        Button(onClick = select, enabled = !loading, shape = ControlShape,
+            modifier = Modifier.heightIn(min = 50.dp), contentPadding = PaddingValues(horizontal = 30.dp)) {
+            Text("导入图标包")
         }
     }
 }
@@ -1265,7 +1276,7 @@ private fun ProcessingOverlay() {
 @Composable
 private fun SettingsPreview() = HyperIconTheme {
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        AppleHeader(settings = true, onBack = {}, onSettings = {})
+        WorkspaceHeader(settings = true, onBack = {}, onSettings = {})
         SystemToolsScreen(Modifier.weight(1f), ConverterUiState(), {}, {}, {}, {}, {}, {}, {})
     }
 }
