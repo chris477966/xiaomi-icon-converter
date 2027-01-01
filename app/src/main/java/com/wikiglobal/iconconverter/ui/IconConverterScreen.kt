@@ -203,14 +203,18 @@ internal fun WorkspaceHeader(settings: Boolean, onBack: () -> Unit, onSettings: 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ModeSelector(mode: ThemeMode, enabled: Boolean, onMode: (ThemeMode) -> Unit) {
-    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 3.dp)) {
+    // The Material3 row only equalizes widths. Fix the row height to the tallest label and let both
+    // segments fill it, so a wrapped label at large font scales cannot leave the tabs uneven.
+    SingleChoiceSegmentedButtonRow(
+        Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(horizontal = 16.dp, vertical = 3.dp)
+    ) {
         ThemeMode.entries.forEachIndexed { index, option ->
             SegmentedButton(
                 selected = mode == option,
                 onClick = { onMode(option) },
                 enabled = enabled,
                 shape = SegmentedButtonDefaults.itemShape(index, ThemeMode.entries.size, WorkbenchControlShape),
-                modifier = Modifier.heightIn(min = 48.dp),
+                modifier = Modifier.fillMaxHeight().heightIn(min = 48.dp),
                 icon = {},
                 colors = SegmentedButtonDefaults.colors(
                     activeContainerColor = MaterialTheme.colorScheme.primaryContainer,
