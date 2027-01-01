@@ -84,6 +84,7 @@ import com.wikiglobal.iconconverter.autoadapt.WorkManagerAutoAdaptScheduler
 import com.wikiglobal.iconconverter.autoadapt.PendingPackageStore
 import com.wikiglobal.iconconverter.autoadapt.AutoAdaptDisableController
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -702,12 +703,22 @@ class IconConverterViewModel(application: Application) : AndroidViewModel(applic
     }
 
     private var matchRevision = 0L
+    private var matchJob: Job? = null
+
+    /** Waits until the newest match recomputation (for example right after a manual pick) has published. */
+    private suspend fun awaitLatestMatches() {
+        while (true) {
+            val job = matchJob ?: return
+            job.join()
+            if (matchJob === job) return
+        }
+    }
 
     private fun recomputeMatches(base: ConverterUiState, apps: List<com.wikiglobal.iconconverter.model.InstalledApp>, packs: List<IconPack>, activeId: String?) {
         val revision = ++matchRevision
         // Publish caller-owned changes before yielding. Only merge preview fields on completion.
         _uiState.value = base
-        viewModelScope.launch {
+        matchJob = viewModelScope.launch {
             val active = packs.firstOrNull { it.id == activeId }
             val enriched = active?.let { IconPackIndex.enrich(it, apps) }
             val normalizedPacks = packs.map { pack -> if (pack.id == enriched?.id) enriched else IconPackIndex.enrich(pack, apps) }
@@ -819,6 +830,8 @@ class IconConverterViewModel(application: Application) : AndroidViewModel(applic
             _uiState.value = _uiState.value.copy(message = it)
             return@themeOperation
         }
+        // A manual pick right before this tap may still be recomputing; never apply a stale match list.
+        awaitLatestMatches()
         val external = withContext(Dispatchers.IO) { rootExecutor.isRootAvailable() && backupManager.ownershipState() is ThemeOwnershipState.ExternalChanged }
         if (external) {
             _uiState.value = _uiState.value.copy(themeOwnership = ThemeOwnershipState.ExternalChanged, rebaseConfirmationRequired = true)
