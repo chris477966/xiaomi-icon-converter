@@ -73,6 +73,7 @@ import com.wikiglobal.iconconverter.hyperos.IconShape
 import com.wikiglobal.iconconverter.repository.InstalledAppsRepository
 import com.wikiglobal.iconconverter.autoadapt.ActiveThemeMode
 import com.wikiglobal.iconconverter.autoadapt.ActiveThemeModeStore
+import com.wikiglobal.iconconverter.autoadapt.loadEntryDrawable
 import com.wikiglobal.iconconverter.autoadapt.AutoAdaptDryRunStore
 import com.wikiglobal.iconconverter.autoadapt.AutoAdaptSettingsStore
 import com.wikiglobal.iconconverter.autoadapt.AutoAdaptSummary
@@ -418,13 +419,21 @@ class IconConverterViewModel(application: Application) : AndroidViewModel(applic
         _uiState.value = state.copy(iconSearchQuery = query, iconSearchResults = results)
     }
 
-    fun chooseIcon(entry: IconEntry) {
+    fun chooseIcon(entry: IconEntry) = viewModelScope.launch {
         val state = _uiState.value
-        val app = state.iconPickerApp ?: return
-        val pack = state.iconPacks.firstOrNull { it.id == entry.iconPackId } ?: state.iconPack ?: return
+        val app = state.iconPickerApp ?: return@launch
+        val pack = state.iconPacks.firstOrNull { it.id == entry.iconPackId } ?: state.iconPack ?: return@launch
+        // A manual choice is only persisted when the icon really decodes; otherwise keep the picker
+        // open and report it instead of saving a mapping that cannot be applied.
+        val drawable = withContext(Dispatchers.IO) { pack.loadEntryDrawable(entry) }
+        if (drawable == null) {
+            _uiState.update { it.copy(message = "该图标资源无法读取，未保存选择") }
+            return@launch
+        }
+        val current = _uiState.value
         val assignment = AppIconAssignment(app.packageName, pack.id, entry.resourceName, IconAssignmentType.MANUAL, resourceIdentifier = entry.resourceIdentifier)
-        assignmentStore.save(assignment)
-        recomputeMatches(state.copy(iconPickerApp = null), state.matches.map { it.app }, state.iconPacks, state.activeIconPackId ?: pack.id)
+        withContext(Dispatchers.IO) { assignmentStore.save(assignment) }
+        recomputeMatches(current.copy(iconPickerApp = null), current.matches.map { it.app }, current.iconPacks, current.activeIconPackId ?: pack.id)
     }
 
     fun restoreAutomaticIcon(appIdentifier: String) {
