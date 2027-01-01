@@ -37,6 +37,11 @@ internal fun IconPack.loadMatchedDrawable(match: IconMatch): android.graphics.dr
     else drawableLoader(name)
 }
 
+/** Loads a concrete catalog entry before it is persisted as a manual choice. */
+internal fun IconPack.loadEntryDrawable(entry: com.wikiglobal.iconconverter.model.IconEntry): android.graphics.drawable.Drawable? =
+    if (entry.resourceIdentifier != 0) resourceLoader?.invoke(entry.resourceIdentifier) ?: drawableLoader(entry.resourceName)
+    else drawableLoader(entry.resourceName)
+
 enum class AutoAdaptEventType {
     NEW_INSTALL,
     REPLACED,

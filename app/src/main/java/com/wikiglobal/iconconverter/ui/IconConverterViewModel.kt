@@ -73,6 +73,7 @@ import com.wikiglobal.iconconverter.hyperos.IconShape
 import com.wikiglobal.iconconverter.repository.InstalledAppsRepository
 import com.wikiglobal.iconconverter.autoadapt.ActiveThemeMode
 import com.wikiglobal.iconconverter.autoadapt.ActiveThemeModeStore
+import com.wikiglobal.iconconverter.autoadapt.loadEntryDrawable
 import com.wikiglobal.iconconverter.autoadapt.AutoAdaptDryRunStore
 import com.wikiglobal.iconconverter.autoadapt.AutoAdaptSettingsStore
 import com.wikiglobal.iconconverter.autoadapt.AutoAdaptSummary
@@ -135,6 +136,7 @@ data class ConverterUiState(
     val matches: List<IconMatch> = emptyList(),
     val iconPickerApp: com.wikiglobal.iconconverter.model.InstalledApp? = null,
     val pickerIconPackId: String? = null,
+    val pickerError: String? = null,
     val iconSearchQuery: String = "",
     val iconSearchResults: List<IconEntry> = emptyList(),
     val iconPreviews: IconPackPreviewBitmaps = IconPackPreviewBitmaps(),
@@ -204,6 +206,12 @@ class IconConverterViewModel(application: Application) : AndroidViewModel(applic
     private val activeThemeModeStore = ActiveThemeModeStore(application)
     private val autoAdaptSettingsStore = AutoAdaptSettingsStore(application)
     private val autoAdaptDryRunStore = AutoAdaptDryRunStore(application)
+    /** Guards the picker request epoch so only the newest, still-open picker interaction can save. */
+    private val pickerRequests = PickerRequestGate()
+
+    /** Test seam: production decodes on IO; tests can hold and release the decode step. */
+    internal var decodePickerEntry: suspend (IconPack, IconEntry) -> android.graphics.drawable.Drawable? =
+        { pack, entry -> withContext(Dispatchers.IO) { pack.loadEntryDrawable(entry) } }
     private val _uiState = MutableStateFlow(ConverterUiState())
     val uiState: StateFlow<ConverterUiState> = _uiState.asStateFlow()
     private val pendingEvents = PendingPackageStore(application)
@@ -389,24 +397,47 @@ class IconConverterViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
+    private fun invalidatePickerRequests() = pickerRequests.invalidate()
+
+    /** Test seam: installs loaded packs and opens the picker for [app] without touching storage. */
+    internal fun installPickerForTest(packs: List<IconPack>, app: com.wikiglobal.iconconverter.model.InstalledApp) {
+        val active = packs.firstOrNull()
+        _uiState.value = _uiState.value.copy(
+            loading = false,
+            iconPacks = packs,
+            iconPack = active,
+            activeIconPackId = active?.id,
+            iconPickerApp = app,
+            pickerIconPackId = active?.id,
+            iconSearchQuery = app.label,
+            iconSearchResults = active?.entries.orEmpty(),
+            pickerError = null,
+        )
+    }
+
     fun openIconPicker(app: com.wikiglobal.iconconverter.model.InstalledApp) {
+        invalidatePickerRequests()
         val state = _uiState.value
         val pack = state.iconPack ?: return
         val pickerPack = state.iconPacks.firstOrNull { it.id == state.activeIconPackId } ?: pack
         val results = IconPackIndex.search(pickerPack.entries, app.label, app)
         logPickerSearch(pickerPack, app, app.label, results)
-        _uiState.value = state.copy(iconPickerApp = app, pickerIconPackId = pickerPack.id, iconSearchQuery = app.label, iconSearchResults = results)
+        _uiState.value = state.copy(iconPickerApp = app, pickerIconPackId = pickerPack.id, pickerError = null, iconSearchQuery = app.label, iconSearchResults = results)
     }
 
-    fun closeIconPicker() { _uiState.value = _uiState.value.copy(iconPickerApp = null, pickerIconPackId = null) }
+    fun closeIconPicker() {
+        invalidatePickerRequests()
+        _uiState.value = _uiState.value.copy(iconPickerApp = null, pickerIconPackId = null, pickerError = null)
+    }
 
     fun selectPickerIconPack(iconPackId: String) {
+        invalidatePickerRequests()
         val state = _uiState.value
         val app = state.iconPickerApp ?: return
         val pack = state.iconPacks.firstOrNull { it.id == iconPackId } ?: return
         val results = IconPackIndex.search(pack.entries, app.label, app)
         logPickerSearch(pack, app, app.label, results)
-        _uiState.value = state.copy(pickerIconPackId = pack.id, iconSearchQuery = app.label, iconSearchResults = results)
+        _uiState.value = state.copy(pickerIconPackId = pack.id, pickerError = null, iconSearchQuery = app.label, iconSearchResults = results)
     }
 
     fun searchIcons(query: String) {
@@ -418,16 +449,35 @@ class IconConverterViewModel(application: Application) : AndroidViewModel(applic
         _uiState.value = state.copy(iconSearchQuery = query, iconSearchResults = results)
     }
 
-    fun chooseIcon(entry: IconEntry) {
+    fun chooseIcon(entry: IconEntry) = viewModelScope.launch {
         val state = _uiState.value
-        val app = state.iconPickerApp ?: return
-        val pack = state.iconPacks.firstOrNull { it.id == entry.iconPackId } ?: state.iconPack ?: return
+        val app = state.iconPickerApp ?: return@launch
+        val pack = state.iconPacks.firstOrNull { it.id == entry.iconPackId } ?: state.iconPack ?: return@launch
+        // Only decoding runs off the main thread. After it returns, the stale check, the mapping save
+        // and closing the matching picker all run synchronously on main, so a slow earlier request can
+        // neither overwrite a newer choice nor close a picker that was reopened for another app.
+        val requestId = pickerRequests.begin()
+        _uiState.update { it.copy(pickerError = null) }
+        // A manual choice is only persisted when the icon really decodes; otherwise keep the picker
+        // open and report it instead of saving a mapping that cannot be applied.
+        val drawable = decodePickerEntry(pack, entry)
+        if (!pickerRequests.isCurrent(requestId)) return@launch
+        val current = _uiState.value
+        if (current.iconPickerApp?.packageName != app.packageName) return@launch
+        if (drawable == null) {
+            _uiState.update { it.copy(pickerError = "该图标资源无法读取，未保存选择") }
+            return@launch
+        }
         val assignment = AppIconAssignment(app.packageName, pack.id, entry.resourceName, IconAssignmentType.MANUAL, resourceIdentifier = entry.resourceIdentifier)
         assignmentStore.save(assignment)
-        recomputeMatches(state.copy(iconPickerApp = null), state.matches.map { it.app }, state.iconPacks, state.activeIconPackId ?: pack.id)
+        recomputeMatches(
+            current.copy(iconPickerApp = null, pickerIconPackId = null, pickerError = null),
+            current.matches.map { it.app }, current.iconPacks, current.activeIconPackId ?: pack.id,
+        )
     }
 
     fun restoreAutomaticIcon(appIdentifier: String) {
+        invalidatePickerRequests()
         assignmentStore.remove(appIdentifier)
         val state = _uiState.value
         recomputeMatches(state, state.matches.map { it.app }, state.iconPacks, state.activeIconPackId)
