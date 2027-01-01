@@ -69,6 +69,9 @@ import com.wikiglobal.iconconverter.model.XiaomiIconEntry
 import com.wikiglobal.iconconverter.parser.IconPackParser
 import com.wikiglobal.iconconverter.renderer.IconRenderer
 import com.wikiglobal.iconconverter.renderer.AdaptiveIconPackRenderer
+import com.wikiglobal.iconconverter.renderer.IconAlphaAnalyzer
+import com.wikiglobal.iconconverter.renderer.IconVisualNormalizer
+import com.wikiglobal.iconconverter.renderer.IconVisualProfile
 import com.wikiglobal.iconconverter.hyperos.IconShape
 import com.wikiglobal.iconconverter.repository.InstalledAppsRepository
 import com.wikiglobal.iconconverter.autoadapt.ActiveThemeMode
@@ -290,7 +293,7 @@ class IconConverterViewModel(application: Application) : AndroidViewModel(applic
                 diagnostics[resolved.key] = resolved.diagnostic
                 materialGlyphCache[resolved.key] = resolved.glyph
                 glyphDiskCache.save(resolved.key, resolved.glyph)
-                MaterialStyledGlyphRenderer.render(resolved.glyph, palette, dark, style.shape, targetSize)?.let { pngs[resolved.key] = it }
+                MaterialStyledGlyphRenderer.render(resolved.glyph, palette, dark, style.shape, targetSize, iconVisualProfile)?.let { pngs[resolved.key] = it }
             }
             MonetUiState(
                 System.nanoTime(), palette, dark, sources, pngs, availability, overrides,
@@ -323,7 +326,7 @@ class IconConverterViewModel(application: Application) : AndroidViewModel(applic
             val generated = monet.generated.toMutableMap().apply {
                 materialGlyphCache[componentKey] = resolved.glyph
                 glyphDiskCache.save(componentKey, resolved.glyph)
-                MaterialStyledGlyphRenderer.render(resolved.glyph, monet.palette!!, monet.dark, monet.style.shape, monet.previewTargetSize)?.let { put(componentKey, it) } ?: remove(componentKey)
+                MaterialStyledGlyphRenderer.render(resolved.glyph, monet.palette!!, monet.dark, monet.style.shape, monet.previewTargetSize, iconVisualProfile)?.let { put(componentKey, it) } ?: remove(componentKey)
             }
             monet.copy(generationId = System.nanoTime(), sources = sources, generated = generated, previewBitmaps = emptyMap(), availability = availability, overrides = overrides, diagnostics = diagnostics, lawniconsProvider = providerState, timestamp = System.currentTimeMillis())
         } }.onSuccess { updated ->
@@ -381,7 +384,7 @@ class IconConverterViewModel(application: Application) : AndroidViewModel(applic
         }
         val resolution = withContext(Dispatchers.Default) { paletteResolver.resolve(style) } ?: return@launch
         val palette = resolution.palette
-        val rendered = withContext(Dispatchers.Default) { materialGlyphCache.mapNotNull { (key, glyph) -> MaterialStyledGlyphRenderer.render(glyph, palette, current.dark, style.shape, current.previewTargetSize)?.let { key to it } }.toMap() }
+        val rendered = withContext(Dispatchers.Default) { materialGlyphCache.mapNotNull { (key, glyph) -> MaterialStyledGlyphRenderer.render(glyph, palette, current.dark, style.shape, current.previewTargetSize, iconVisualProfile)?.let { key to it } }.toMap() }
 
         _uiState.value = _uiState.value.copy(monet = current.copy(generationId = System.nanoTime(), palette = palette, generated = rendered, previewBitmaps = emptyMap(), paletteResolution = resolution, style = style, timestamp = System.currentTimeMillis()), message = "已按新颜色/形状重新渲染预览")
     }
@@ -567,7 +570,7 @@ class IconConverterViewModel(application: Application) : AndroidViewModel(applic
             }
             val rendered = withContext(Dispatchers.Default) {
                 materialGlyphCache.mapNotNull { (key, glyph) ->
-                    MaterialStyledGlyphRenderer.render(glyph, newPalette, current.dark, current.style.shape, current.previewTargetSize)
+                    MaterialStyledGlyphRenderer.render(glyph, newPalette, current.dark, current.style.shape, current.previewTargetSize, iconVisualProfile)
                         ?.let { key to it }
                 }.toMap()
             }
@@ -589,7 +592,7 @@ class IconConverterViewModel(application: Application) : AndroidViewModel(applic
     private fun rerenderCachedMaterial(current: MonetUiState, targetSize: Int): MonetUiState {
         if (!current.available || current.previewTargetSize == targetSize || materialGlyphCache.isEmpty()) return current
         val rendered = materialGlyphCache.mapNotNull { (key, glyph) ->
-            MaterialStyledGlyphRenderer.render(glyph, current.palette!!, current.dark, current.style.shape, targetSize)?.let { key to it }
+            MaterialStyledGlyphRenderer.render(glyph, current.palette!!, current.dark, current.style.shape, targetSize, iconVisualProfile)?.let { key to it }
         }.toMap()
 
         return current.copy(generationId = System.nanoTime(), generated = rendered, previewBitmaps = emptyMap(), previewTargetSize = targetSize, timestamp = System.currentTimeMillis())
@@ -719,15 +722,43 @@ class IconConverterViewModel(application: Application) : AndroidViewModel(applic
     }
 
     /** Runs once after app/pack changes; no Lazy item may load or rasterize a Drawable. */
+    /**
+     * SIZE-02 experimental profile selected by A+C review: 0.98 candidate target, pack-level median
+     * over unique icons; not a locked release default until the device matrix passes.
+     */
+    private val iconVisualProfile = IconVisualProfile.ACTIVE
+
+    /**
+     * Deterministic pack-level visual scale: median ideal scale over the unique matched icons of the
+     * selection (A: deduplicated by resource identity so package/activity aliases are not double
+     * counted; no fixed-size sampling, which skewed toward larger glyphs). Preview and apply call
+     * this on the same matches, so both render with identical normalization geometry.
+     */
+    private fun iconPackVisualScale(matches: List<IconMatch>, packs: Map<String, IconPack>, fallback: IconPack?): Float {
+        val boxes = ArrayList<com.wikiglobal.iconconverter.renderer.ContentBox?>(matches.size)
+        val seenIcons = HashSet<String>(matches.size * 2)
+        for (match in matches) {
+            val identity = if (match.resourceIdentifier != 0) "id:${match.sourceIconPackId}:${match.resourceIdentifier}"
+            else "name:${match.sourceIconPackId}:${match.drawableName.orEmpty()}"
+            if (match.drawableName == null && match.resourceIdentifier == 0) continue
+            if (!seenIcons.add(identity)) continue
+            val source = packs[match.sourceIconPackId] ?: fallback ?: continue
+            val drawable = source.loadMatchedDrawable(match) ?: continue
+            boxes += IconAlphaAnalyzer.legacyContentBox(drawable, iconVisualProfile.alphaThreshold)
+        }
+        return if (boxes.isEmpty()) 1f else IconVisualNormalizer.packScale(boxes, iconVisualProfile)
+    }
+
     private fun prepareIconPackPreviews(matches: List<IconMatch>, pack: IconPack?, shape: IconShape, packs: Map<String, IconPack> = emptyMap()): IconPackPreviewBitmaps {
         val original = linkedMapOf<String, android.graphics.Bitmap>()
         val target = linkedMapOf<String, android.graphics.Bitmap>()
+        val visualScale = iconPackVisualScale(matches, packs, pack)
         matches.forEach { match ->
             val key = componentPreviewKey(match.app.packageName, match.app.launcherActivity)
             original[key] = PreviewBitmapPipeline.rasterizeIcon(match.app.originalIcon)
             val sourcePack = packs[match.sourceIconPackId] ?: pack
             sourcePack?.loadMatchedDrawable(match)
-                ?.let { target[key] = AdaptiveIconPackRenderer.renderBitmap(it, shape, PreviewBitmapPipeline.ICON_PACK_PREVIEW_SIZE) }
+                ?.let { target[key] = AdaptiveIconPackRenderer.renderBitmap(it, shape, PreviewBitmapPipeline.ICON_PACK_PREVIEW_SIZE, null, iconVisualProfile, visualScale) }
         }
         return IconPackPreviewBitmaps(original, target)
     }
@@ -790,9 +821,11 @@ class IconConverterViewModel(application: Application) : AndroidViewModel(applic
             val session = backupManager.ensureOriginalBackup("UNKNOWN", "UNKNOWN").getOrThrow()
             val base = session.backup // Full apply always starts from the managed original, never the last transformed archive.
             val profile = HyperOsThemeProfileDetector.detect(base)
+            val packMap = state.iconPacks.associateBy { it.id }
+            val visualScale = iconPackVisualScale(state.matches, packMap, pack)
             val rendered = state.matches.filter { it.drawableName != null && it.status != MatchStatus.CONFLICT }.mapNotNull { match ->
-                val sourcePack = state.iconPacks.firstOrNull { it.id == match.sourceIconPackId } ?: pack
-                sourcePack.loadMatchedDrawable(match)?.let { drawable -> Triple(match, requireNotNull(match.drawableName), AdaptiveIconPackRenderer.renderPng(drawable, state.iconPackStyle.shape, profile.staticIconSize)) }
+                val sourcePack = packMap[match.sourceIconPackId] ?: pack
+                sourcePack.loadMatchedDrawable(match)?.let { drawable -> Triple(match, requireNotNull(match.drawableName), AdaptiveIconPackRenderer.renderPng(drawable, state.iconPackStyle.shape, profile.staticIconSize, null, iconVisualProfile, visualScale)) }
             }
             val plan = themedReplacements(base, rendered.map { it.first to it.third })
             check(plan.entryConflicts.isEmpty()) { "ENTRY_CONFLICT: ${plan.entryConflicts.joinToString { it.entryName }}" }

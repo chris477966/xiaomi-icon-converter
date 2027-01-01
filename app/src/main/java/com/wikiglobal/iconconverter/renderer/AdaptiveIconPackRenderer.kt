@@ -15,16 +15,49 @@ import com.wikiglobal.iconconverter.hyperos.IconShapePathFactory
 /** Final production renderer shared by icon-pack Apply and icon-pack preview. */
 object AdaptiveIconPackRenderer {
     const val ADAPTIVE_SAFE_SCALE = .66f
-    fun renderPng(drawable: Drawable, shape: IconShape, targetSize: Int, resources: Resources? = null): ByteArray =
-        IconRenderer.bitmapToPng(renderBitmap(drawable, shape, targetSize, resources))
+    fun renderPng(
+        drawable: Drawable, shape: IconShape, targetSize: Int, resources: Resources? = null,
+        visual: IconVisualProfile? = null, packScale: Float = 1f,
+    ): ByteArray = IconRenderer.bitmapToPng(renderBitmap(drawable, shape, targetSize, resources, visual, packScale))
 
-    fun renderBitmap(drawable: Drawable, shape: IconShape, targetSize: Int, resources: Resources? = null): Bitmap {
+    /**
+     * [visual] enables SIZE-02 content-aware normalization for legacy/vector drawables only; adaptive
+     * icons keep the 108/72/66 layer semantics and are rendered exactly as before. Pass null (default)
+     * for the pre-SIZE-02 output.
+     */
+    fun renderBitmap(
+        drawable: Drawable, shape: IconShape, targetSize: Int, resources: Resources? = null,
+        visual: IconVisualProfile? = null, packScale: Float = 1f,
+    ): Bitmap {
         require(targetSize > 0)
         val output = Bitmap.createBitmap(targetSize, targetSize, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(output).apply { drawColor(Color.TRANSPARENT) }
         canvas.save(); canvas.scale(targetSize / IconShapePathFactory.CANONICAL_SIZE, targetSize / IconShapePathFactory.CANONICAL_SIZE)
-        canvas.clipPath(IconShapePathFactory.path(shape, resources = resources))
-        if (drawable is AdaptiveIconDrawable) drawAdaptive(canvas, drawable) else drawLegacy(canvas, drawable)
+        if (drawable is AdaptiveIconDrawable) {
+            if (visual == null) {
+                canvas.clipPath(IconShapePathFactory.path(shape, resources = resources))
+            } else {
+                val safe = visual.safeBounds
+                val outer = IconVisualNormalizer.outerScale(visual)
+                canvas.clipPath(IconShapePathFactory.path(shape, bounds = RectF(safe.left, safe.top, safe.right, safe.bottom), resources = resources))
+                canvas.translate(125f - 125f * outer, 125f - 125f * outer)
+                canvas.scale(outer, outer)
+            }
+            drawAdaptive(canvas, drawable)
+        } else if (visual == null) {
+            canvas.clipPath(IconShapePathFactory.path(shape, resources = resources))
+            drawLegacy(canvas, drawable)
+        } else {
+            val content = IconAlphaAnalyzer.legacyContentBox(drawable, visual.alphaThreshold)
+            val plan = IconVisualNormalizer.plan(content, packScale, visual)
+            val safe = visual.safeBounds
+            canvas.clipPath(IconShapePathFactory.path(shape, bounds = RectF(safe.left, safe.top, safe.right, safe.bottom), resources = resources))
+            if (plan.applied) {
+                canvas.translate(plan.offsetX, plan.offsetY)
+                canvas.scale(plan.scale, plan.scale)
+            }
+            drawLegacy(canvas, drawable)
+        }
         canvas.restore()
         return output
     }
@@ -37,7 +70,7 @@ object AdaptiveIconPackRenderer {
         drawDrawable(canvas, icon.foreground, rect)
     }
     /** Legacy/vector icons retain their own alpha and aspect ratio: no invented backdrop or fill. */
-    private fun drawLegacy(canvas: Canvas, drawable: Drawable) {
+    internal fun drawLegacy(canvas: Canvas, drawable: Drawable) {
         val bounds = IconShapePathFactory.canonicalBounds
         val width = drawable.intrinsicWidth.takeIf { it > 0 } ?: bounds.width().toInt()
         val height = drawable.intrinsicHeight.takeIf { it > 0 } ?: bounds.height().toInt()

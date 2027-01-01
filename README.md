@@ -2,11 +2,18 @@
 
 Xiaomi Icon Converter 是一款面向 HyperOS 的图标转换与主题辅助工具，帮助用户导入 Icon Pack、检查图标映射、预览 Material You 效果，并在具备相应权限时应用到系统主题。
 
-当前发布版本为 **v1.0.4**（`versionName 1.0.4`，`versionCode 25`）。
+当前发布版本为 **v2.0.0**（`versionName 2.0.0`，`versionCode 26`）。
 
-**安装提醒**　v1.0.4 延续 v1.0.2/v1.0.3 专用正式签名，证书及版本号允许从 v1.0.2/v1.0.3 覆盖安装；与 v1.0/v1.0.1 不兼容覆盖安装，不提供旧配置迁移。已有安装请先用旧版恢复原主题、确认恢复成功并备份图标包及必要配置，再决定是否卸载。卸载会清除应用内数据，若恢复失败请保留旧版和备份。详见[发布检查](RELEASE.md)。
+**安装提醒**　v2.0.0 延续 v1.0.2–v1.0.4 专用正式签名，证书及版本号允许从 v1.0.2 起各正式版本覆盖安装；与 v1.0/v1.0.1 不兼容覆盖安装，不提供旧配置迁移。已有安装请先用旧版恢复原主题、确认恢复成功并备份图标包及必要配置，再决定是否卸载。卸载会清除应用内数据，若恢复失败请保留旧版和备份。详见[发布检查](RELEASE.md)。
 
-[下载 v1.0.4 APK](https://github.com/chris477966/xiaomi-icon-converter/releases/tag/v1.0.4)
+[下载 v2.0.0 APK](https://github.com/chris477966/xiaomi-icon-converter/releases/tag/v2.0.0)
+
+### 2.0.0 图标视觉尺寸归一化与 Desktop Studio V2.1
+
+- 图标包（线稿/全出血/legacy）按可见轮廓做包级中位归一化，逐图安全限幅与居中，预览与应用同路；adaptive 与 Material You 统一外框缩放。
+- 工作台界面升级为 Desktop Studio V2.1：品牌图标与字标、桌面预览标题与搜索、统一 chips、移除逐格未匹配标记、两种模式统一「未匹配 N」聚合筛选、主按钮统一「应用到桌面」。
+- 应用自身启动图标改为 adaptive icon（含旧版 fallback）。
+- 详见 [CHANGELOG.md](CHANGELOG.md)。
 
 ### 1.0.4 图标工作台与性能
 
@@ -73,8 +80,8 @@ Xiaomi Icon Converter 是一款面向 HyperOS 的图标转换与主题辅助工�
 
 | 项目 | 值 |
 | --- | --- |
-| `versionName` | `1.0.4` |
-| `versionCode` | `25` |
+| `versionName` | `2.0.0` |
+| `versionCode` | `26` |
 | `applicationId` | `com.wikiglobal.iconconverter` |
 | 发布 tag | `v1.0.4` |
 

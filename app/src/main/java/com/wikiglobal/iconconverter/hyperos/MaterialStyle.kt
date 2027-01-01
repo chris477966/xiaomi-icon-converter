@@ -9,6 +9,8 @@ import android.graphics.PorterDuff
 import android.graphics.PorterDuffColorFilter
 import android.graphics.Rect
 import com.wikiglobal.iconconverter.renderer.IconRenderer
+import com.wikiglobal.iconconverter.renderer.IconVisualNormalizer
+import com.wikiglobal.iconconverter.renderer.IconVisualProfile
 
 enum class MaterialColorMode { WALLPAPER_AUTO, SYSTEM_MONET, CUSTOM }
 /** Source-compatible name for v0.2.9 callers; all persistence uses shared IconShape. */
@@ -70,11 +72,18 @@ object MaterialIconShapeRenderer {
 
 /** Style-aware renderer intentionally leaves the v0.2.8 MonetGlyphRenderer untouched. */
 object MaterialStyledGlyphRenderer {
-    fun render(result: MonetGlyphResult, palette: MonetPalette, dark: Boolean, shape: IconShape, targetSize: Int = HyperOsThemeProfileDetector.FALLBACK_SIZE): ByteArray? {
+    fun render(result: MonetGlyphResult, palette: MonetPalette, dark: Boolean, shape: IconShape, targetSize: Int = HyperOsThemeProfileDetector.FALLBACK_SIZE, visual: IconVisualProfile? = null): ByteArray? {
         val mask = result.alphaMask ?: return null; val (background, foreground) = palette.colors(dark)
         val bitmap = Bitmap.createBitmap(targetSize, targetSize, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         canvas.save(); canvas.scale(targetSize / IconShapePathFactory.CANONICAL_SIZE, targetSize / IconShapePathFactory.CANONICAL_SIZE)
+        if (visual != null) {
+            // Uniform outer-frame scale: background shape and glyph move together so the glyph-to-shape
+            // ratio stays intact; glyph-specific calibration is evaluated separately.
+            val outer = IconVisualNormalizer.outerScale(visual)
+            canvas.translate(125f - 125f * outer, 125f - 125f * outer)
+            canvas.scale(outer, outer)
+        }
         MaterialIconShapeRenderer.drawBackground(canvas, shape, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = background })
         canvas.drawBitmap(mask, null, Rect(42, 42, 208, 208), Paint(Paint.ANTI_ALIAS_FLAG).apply { colorFilter = PorterDuffColorFilter(foreground, PorterDuff.Mode.SRC_IN) })
         canvas.restore()
