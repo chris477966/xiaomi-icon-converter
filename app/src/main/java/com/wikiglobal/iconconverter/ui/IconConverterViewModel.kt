@@ -464,6 +464,7 @@ class IconConverterViewModel(application: Application) : AndroidViewModel(applic
     fun deleteIconPack(id: String) {
         viewModelScope.launch {
             val previous = _uiState.value
+            if (previous.catalogDamaged || previous.loading) return@launch
             val remaining = previous.iconPacks.filterNot { it.id == id }
             val active = if (previous.activeIconPackId == id) remaining.firstOrNull()?.id else previous.activeIconPackId?.takeIf { value -> remaining.any { it.id == value } }
             try {

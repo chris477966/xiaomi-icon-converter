@@ -549,7 +549,9 @@ private fun IconPackManagementDialog(
                             Text(pack.displayName, style = MaterialTheme.typography.titleMedium)
                             Text("${pack.entries.size} 个图标", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        TextButton({ delete(pack.id) }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+                        TextButton({ delete(pack.id) }, enabled = !state.catalogDamaged && !state.loading) {
+                            Text("删除")
+                        }
                     }
                 }
             }
@@ -988,8 +990,8 @@ private fun SystemToolsScreen(
             dismissButton = { TextButton({ confirm = false }) { Text("取消") } }
         )
     }
-    if (!state.catalogDamaged && state.packIssues.isNotEmpty()) item {
-        Text("部分图标包需要检查，请按需重新导入。")
+    if (state.packIssues.isNotEmpty()) item {
+        Text("图标包文件状态")
         state.packIssues.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
     }
     item {

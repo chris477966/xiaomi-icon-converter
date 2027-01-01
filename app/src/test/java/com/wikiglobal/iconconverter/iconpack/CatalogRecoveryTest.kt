@@ -141,7 +141,7 @@ class CatalogRecoveryTest {
         importPack(provider, "A")
         assertEquals("A", first.readText())
         val second = alias()
-        provider.delete("A")
+        assertThrows(IllegalStateException::class.java) { provider.delete("A") }
         assertEquals("A", second.readText())
         assertEquals(second, provider.sourceFile("other"))
     }
@@ -162,5 +162,41 @@ class CatalogRecoveryTest {
             assertEquals("B", provider.activeId())
             assertFalse(provider.catalogDamaged)
         }
+    }
+
+    @Test fun incompleteCatalogBlocksDeleteBeforeManualMappingsCanBeCleared() {
+        val provider = newProvider()
+        importPack(provider, "A")
+        val apk = provider.sourceFile("A")!!
+        val manual = AppIconAssignment("pkg", "A", "sample", IconAssignmentType.MANUAL)
+        val assignments = AppIconAssignmentStore(context)
+        assignments.save(manual)
+        File(root, "extra.apk").writeText("B")
+        val raw = prefs.getString("packs", null)
+        assertThrows(IllegalStateException::class.java) {
+            provider.delete("A")
+            assignments.removeForPack("A")
+        }
+        assertTrue(provider.catalogDamaged)
+        assertEquals(raw, prefs.getString("packs", null))
+        assertEquals(manual, AppIconAssignmentStore(context).get("pkg"))
+        assertTrue(apk.exists())
+    }
+
+    @Test fun quarantinedApkDoesNotRequestRebuildAfterReopen() {
+        val bad = File(root, "broken.apk").apply { writeText("bad") }
+        prefs.edit().putString("packs", raw).commit()
+        newProvider().rebuildCatalog()
+        repeat(2) {
+            val reopened = newProvider()
+            assertTrue(reopened.loadPersisted().isEmpty())
+            assertFalse(reopened.catalogDamaged)
+            assertTrue(reopened.issues.single().contains("已隔离"))
+            assertEquals("bad", bad.readText())
+        }
+        bad.writeText("repaired")
+        val reopened = newProvider()
+        reopened.loadPersisted()
+        assertTrue(reopened.catalogDamaged)
     }
 }

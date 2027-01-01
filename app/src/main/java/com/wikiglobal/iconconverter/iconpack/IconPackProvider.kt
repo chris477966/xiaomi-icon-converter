@@ -73,8 +73,19 @@ class IconPackProvider(private val context: Context,
         loaded.clear()
         failures.clear()
         val paths = packs.map { it.optString("path") }.toSet()
-        needsRepair = paths.size != packs.size ||
-            root.listFiles()?.any { isManagedApk(it) && it.absolutePath !in paths } == true
+        needsRepair = paths.size != packs.size
+        val isolated = linkedMapOf<String, String>()
+        for (file in root.listFiles().orEmpty()) {
+            if (!isManagedApk(file) || file.absolutePath in paths) continue
+            val pack = try { parse(file) } catch (_: Exception) { null }
+            when {
+                pack == null || pack.id.isBlank() || pack.id != pack.packageName || pack.entries.isEmpty() ||
+                    pack.entries.any { it.iconPackId != pack.id || it.resourceName.isBlank() } ->
+                    isolated[file.name] = "已隔离，无法校验 APK，原文件已保留"
+                pack.id in catalogCache -> isolated[file.name] = "已隔离同包名副本，原文件已保留"
+                else -> needsRepair = true
+            }
+        }
         if (!catalogLoaded) failures["图标包目录"] = "索引损坏"
         for (item in packs) {
             val id = item.optString("id")
@@ -105,6 +116,7 @@ class IconPackProvider(private val context: Context,
             }
         }
         if (failures.isNotEmpty() && root.listFiles()?.any(::isManagedApk) == true) needsRepair = true
+        failures.putAll(isolated)
         return result
     }
 
@@ -113,8 +125,10 @@ class IconPackProvider(private val context: Context,
     fun setActiveId(id: String) { if (loaded.containsKey(id) || catalogArray().any { it.optString("id") == id }) catalog.edit().putString("activeId", id).apply() }
 
     @Synchronized fun delete(id: String) {
-        val records = catalogArray()
-        check(catalogLoaded) { "目录损坏，已停止删除。请在设置中重建目录" }
+        check(!needsRepair) { "目录异常，已停止删除。请先重建目录" }
+        loadPersisted()
+        check(!catalogDamaged && failures[id] == null) { "目录异常，已停止删除。请先重建目录" }
+        val records = catalogCache.values.toList()
         val record = records.singleOrNull { it.optString("id") == id } ?: error("图标包不存在")
         val previous = File(record.getString("path"))
         check(isManagedApk(previous) && sha256(previous) == record.optString("signature")) {
@@ -176,13 +190,13 @@ class IconPackProvider(private val context: Context,
                 val record = recordFor(pack, file)
                 check(isManagedApk(file) && digest == record.getString("signature"))
                 if (pack.id in restored) {
-                    skipped[file.name] = "同包名已采用较新的有效文件，保留此副本"
+                    skipped[file.name] = "已隔离同包名副本，原文件已保留"
                     continue
                 }
                 restored[pack.id] = pack
                 records += record
             } catch (failure: Exception) {
-                skipped[file.name] = "无法校验，已保留原文件"
+                skipped[file.name] = "已隔离，无法校验 APK，原文件已保留"
             }
         }
         check(!catalogLoaded || previous.associate { it.getString("id") to it.toString() } !=
