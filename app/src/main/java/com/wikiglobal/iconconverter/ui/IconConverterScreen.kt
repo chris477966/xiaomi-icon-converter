@@ -1115,7 +1115,7 @@ private fun MaterialStatusCard(monet: MonetUiState, total: Int, exportReport: ()
                     }
                 }
             }
-            if (monet.paletteResolution?.fallbackUsed == true) Text("当前使用系统配色", style = MaterialTheme.typography.bodySmall)
+            monet.paletteResolution?.fallbackNotice?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
             if (monet.lawniconsProvider.status != LawniconsProviderStatus.READY && unavailable > 0) {
                 Text("部分图标无法使用扩展单色资源", style = MaterialTheme.typography.bodySmall)
             }

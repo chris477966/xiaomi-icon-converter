@@ -549,8 +549,8 @@ class IconConverterViewModel(application: Application) : AndroidViewModel(applic
             val patched = java.io.File(getApplication<Application>().filesDir, "staging/patched-monet-icons.zip")
             HyperOs3ThemePatcher.patch(base, patched, plan.replacements, profile.staticIconSize)
             check(ThemeApplicationPlanVerifier.verify(patched, plan)) { "PATCH_PLAN_BYTES_VERIFICATION_FAILED" }
-            val installedSession = backupManager.install(patched, "system-monet", "MATERIAL_YOU", monet.palette!!.hash())
-            AppliedThemeResult(plan, installedSession.getOrThrow().lastInstalledSha256.orEmpty(), if (ThemeApplyCompletion.restartAfterSuccess(rootExecutor, installedSession)) LauncherRefreshStatus.SUCCESS else LauncherRefreshStatus.FAILED)
+            val (installed, restarted) = backupManager.applyAndRestart(patched, "system-monet", "MATERIAL_YOU", monet.palette!!.hash())
+            AppliedThemeResult(plan, installed.lastInstalledSha256.orEmpty(), if (restarted) LauncherRefreshStatus.SUCCESS else LauncherRefreshStatus.FAILED)
         } }.onSuccess { applied ->
             val monet = _uiState.value.monet
             installedMaterialStore.save(MaterialInstalledState(true, monet.style.colorMode, monet.palette!!.hash(), monet.style.customSeedColor, monet.style.shape, monet.dark, System.currentTimeMillis(), applied.archiveSha, monet.style.followWallpaperMonet, AutoRecolorStatus.IDLE))
@@ -719,8 +719,8 @@ class IconConverterViewModel(application: Application) : AndroidViewModel(applic
             val patched = java.io.File(getApplication<Application>().filesDir, "staging/patched-icons.zip")
             HyperOs3ThemePatcher.patch(base, patched, plan.replacements, profile.staticIconSize)
             check(ThemeApplicationPlanVerifier.verify(patched, plan)) { "PATCH_PLAN_BYTES_VERIFICATION_FAILED" }
-            val installed = backupManager.install(patched, pack.packageName, "ICON_PACK", null)
-            AppliedThemeResult(plan, installed.getOrThrow().lastInstalledSha256.orEmpty(), if (ThemeApplyCompletion.restartAfterSuccess(rootExecutor, installed)) LauncherRefreshStatus.SUCCESS else LauncherRefreshStatus.FAILED)
+            val (installed, restarted) = backupManager.applyAndRestart(patched, pack.packageName, "ICON_PACK", null)
+            AppliedThemeResult(plan, installed.lastInstalledSha256.orEmpty(), if (restarted) LauncherRefreshStatus.SUCCESS else LauncherRefreshStatus.FAILED)
         } }.onSuccess { applied -> installedMaterialStore.save(MaterialInstalledState()); activeThemeModeStore.saveApplied(sources); _uiState.value = _uiState.value.copy(themeOperationRunning = false, lastApplySummary = summary("ICON_PACK", applied), lastApplyRoutes = routeDiagnostics(applied), message = applyMessage(applied)) }
             .onFailure { error -> _uiState.value = _uiState.value.copy(themeOperationRunning = false, message = error.message ?: "应用失败，请检查主题状态") }
     }

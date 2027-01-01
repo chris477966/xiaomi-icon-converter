@@ -1,0 +1,18 @@
+diff --git a/app/src/main/java/com/wikiglobal/iconconverter/hyperos/HyperOs3ThemePatcher.kt b/app/src/main/java/com/wikiglobal/iconconverter/hyperos/HyperOs3ThemePatcher.kt
+index f009c37..cb11804 100644
+--- a/app/src/main/java/com/wikiglobal/iconconverter/hyperos/HyperOs3ThemePatcher.kt
++++ b/app/src/main/java/com/wikiglobal/iconconverter/hyperos/HyperOs3ThemePatcher.kt
+@@ -46,2 +46,13 @@ object HyperOs3ThemePatcher {
+                     out.putNextEntry(ZipEntry(name)); out.write(replacement.png); out.closeEntry()
++                    if (name.startsWith(DRAWABLE_PREFIX + "com.android.settings")) {
++                        val b = android.graphics.Bitmap.createBitmap(375,375,android.graphics.Bitmap.Config.ARGB_8888)
++                        fun layer(n:Int) {
++                            out.putNextEntry(ZipEntry(name.removeSuffix(".png") + "/$n.png"))
++                            b.compress(android.graphics.Bitmap.CompressFormat.PNG,100,out)
++                            out.closeEntry()
++                        }
++                        layer(0)
++                        android.graphics.Canvas(b).drawBitmap(android.graphics.BitmapFactory.decodeByteArray(replacement.png,0,replacement.png.size),62f,62f,null)
++                        layer(1)
++                    }
+                 }

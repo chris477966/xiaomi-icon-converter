@@ -3,7 +3,7 @@ package com.wikiglobal.iconconverter.hyperos
 import java.io.File
 
 /** System writes are exposed only by this narrow interface and are invoked exclusively from an explicit Apply/Restore action. */
-data class ThemeFileMetadata(val sha256: String, val size: Long, val uid: Int, val gid: Int, val mode: String, val selinuxContext: String)
+data class ThemeFileMetadata(val sha256: String, val size: Long, val uid: Int, val gid: Int, val mode: String, val selinuxContext: String, val identity: String? = null)
 data class ThemeMetadataDiff(
     val shaMatch: Boolean,
     val uidMatch: Boolean,
@@ -44,10 +44,19 @@ data class RootOperation(
     val failure: RootOperationFailure? = null,
     val warnings: List<RootOperationWarning> = emptyList(),
     /** True only when a failed operation may already have replaced the target. */
-    val targetMayHaveChanged: Boolean = false
+    val targetMayHaveChanged: Boolean = false,
+    val publishedIdentity: String? = null
 )
 
 interface ThemeRootExecutor {
+    fun iconMode(): IconMode = IconMode.UNSUPPORTED
+    fun changeIconMode(custom: Boolean, expectedSha: String): Boolean = false
+    fun readModeForRecovery(): IconMode = iconMode()
+    fun changeVerifiedMode(custom: Boolean, expected: ThemeFileMetadata): Boolean =
+        changeIconMode(custom, expected.sha256)
+    fun replaceVerified(localArchive: File, original: ThemeFileMetadata, expected: ThemeFileMetadata): RootOperation =
+        replaceOwned(localArchive, original, expected.sha256)
+    fun removeVerified(expected: ThemeFileMetadata): Boolean = removeOverlay(expected.sha256)
     fun isRootAvailable(): Boolean
     fun inspect(path: String): ThemeFileMetadata?
     fun copySystemFileTo(source: String, destination: File): RootOperation
@@ -67,15 +76,48 @@ interface ThemeRootExecutor {
 }
 
 /** Real root executor. It never runs on creation: callers must invoke it after a user action. */
-class SuThemeRootExecutor : ThemeRootExecutor {
+class SuThemeRootExecutor internal constructor(private val simulate: ((String) -> RootOperation)?) : ThemeRootExecutor {
+    constructor() : this(null)
+
+    override fun readModeForRecovery() = IconMode.parse(run(
+        "if [ \"$(am get-current-user)\" = 0 ]; then settings get global is_default_icon; else echo unsupported; fi"
+    ))
+    override fun changeVerifiedMode(custom: Boolean, expected: ThemeFileMetadata): Boolean {
+        if (!valid(expected)) return false
+        return IconMode.parse(run(K90IconMode.change(custom, expected.sha256, expected.identity))) ==
+            (if (custom) IconMode.CUSTOM else IconMode.STOCK)
+    }
+    override fun iconMode() = IconMode.parse(run(K90IconMode.read))
+    override fun changeIconMode(custom: Boolean, expectedSha: String): Boolean =
+        IconMode.parse(run(K90IconMode.change(custom, expectedSha))) == (if (custom) IconMode.CUSTOM else IconMode.STOCK)
     override fun isRootAvailable(): Boolean = run("id").success
     override fun inspect(path: String): ThemeFileMetadata? {
-        val result = run("sha256sum ${q(path)}; stat -c '%s %u %g %a' ${q(path)}; ls -Zd ${q(path)}")
+        val f = q(path)
+        val result = run("""
+            [ -f $f ] && [ ! -L $f ] || exit 1
+            before=$(stat -c '%d:%i %s %u %g %a' $f) || exit 1
+            sha256sum $f && ls -Zd $f || exit 1
+            [ ! -L $f ] && [ "$(stat -c '%d:%i %s %u %g %a' $f)" = "${'$'}before" ] || exit 1
+            echo "${'$'}before"
+        """.trimIndent())
         if (!result.success) return null
-        val lines = result.message.lines().filter { it.isNotBlank() }; if (lines.size < 3) return null
-        val hash = lines[0].substringBefore(' ').trim(); val stat = lines[1].trim().split(Regex("\\s+")); val context = lines[2].trim().substringBefore(' ')
-        return stat.takeIf { it.size >= 4 }?.let { ThemeFileMetadata(hash, it[0].toLong(), it[1].toInt(), it[2].toInt(), it[3], context) }
+        val lines = result.message.lines()
+        if (lines.size != 3) return null
+        val stat = lines[2].split(' ')
+        if (stat.size != 5) return null
+        return ThemeFileMetadata(lines[0].substringBefore(' '), stat[1].toLongOrNull() ?: return null,
+            stat[2].toIntOrNull() ?: return null, stat[3].toIntOrNull() ?: return null, stat[4],
+            lines[1].substringBefore(' '), stat[0]).takeIf(::valid)
     }
+
+    private fun valid(m: ThemeFileMetadata): Boolean =
+        m.identity?.matches(identityPattern) == true && validMetadata(m)
+
+    private fun validMetadata(m: ThemeFileMetadata): Boolean =
+        m.sha256.matches(Regex("[0-9a-f]{64}")) &&
+            m.size >= 0 && m.uid >= 0 && m.gid >= 0 && m.mode.matches(Regex("[0-7]{3,4}")) &&
+            m.selinuxContext.startsWith("u:object_r:")
+
     override fun copySystemFileTo(source: String, destination: File): RootOperation = run("cat ${q(source)} > ${q(destination.absolutePath)}", RootOperationFailure.COPY_FAIL)
     override fun overlayAbsent() = run(
         "cd /data/system/theme && ls -A . >/dev/null && [ ! -e icons ] && [ ! -L icons ]"
@@ -93,66 +135,78 @@ class SuThemeRootExecutor : ThemeRootExecutor {
         return source.copy(uid = uid, gid = gid, mode = "644", selinuxContext = label)
     }
 
-    override fun removeOverlay(expectedSha: String): Boolean {
-        require(expectedSha.matches(Regex("[0-9a-f]{64}")))
-        // Remove only this app's unchanged overlay. Never modify the system default.
+    /** Revalidate the inode last, after the potentially slow hash and label reads. */
+    private fun matches(path: String, m: ThemeFileMetadata, identity: String = q(requireNotNull(m.identity))) = """
+        [ -f $path ] && [ ! -L $path ] &&
+        [ "$(stat -c '%d:%i' $path)" = $identity ] &&
+        [ "$(sha256sum $path | awk '{print ${'$'}1}')" = ${q(m.sha256)} ] &&
+        [ "$(ls -Zd $path | awk '{print ${'$'}1}')" = ${q(m.selinuxContext)} ] &&
+        [ ! -L $path ] &&
+        [ "$(stat -c '%d:%i %s %u %g %a' $path)" = $identity' ${m.size} ${m.uid} ${m.gid} ${m.mode}' ]
+    """.trimIndent()
+
+    override fun removeVerified(expected: ThemeFileMetadata): Boolean {
+        if (!valid(expected)) return false
         return run("""
-            cd /data/system/theme || exit 1
-            [ -f icons ] && [ ! -L icons ] || exit 1
-            actual=${'$'}(sha256sum icons | awk '{print ${'$'}1}')
-            [ "${'$'}actual" = "$expectedSha" ] || exit 1
-            unlink icons
+            ${matches(ACTIVE_ICONS, expected)} || exit 1
+            unlink $ACTIVE_ICONS
         """.trimIndent()).success && overlayAbsent()
     }
 
     override fun createOverlay(localArchive: File, metadata: ThemeFileMetadata) =
-        installArchive(localArchive, ACTIVE_ICONS, metadata, true)
+        installArchive(localArchive, metadata, null)
 
-    override fun atomicInstall(localArchive: File, target: String, original: ThemeFileMetadata) =
-        installArchive(localArchive, target, original, false)
+    override fun atomicInstall(localArchive: File, target: String, original: ThemeFileMetadata): RootOperation {
+        require(target == ACTIVE_ICONS)
+        return replaceVerified(localArchive, original, original)
+    }
 
     override fun replaceOwned(localArchive: File, original: ThemeFileMetadata, expectedSha: String) =
-        installArchive(localArchive, ACTIVE_ICONS, original, false, expectedSha)
+        RootOperation(false, "缺少活动归档身份", RootOperationFailure.MV_FAIL)
 
-    private fun installArchive(localArchive: File, target: String, original: ThemeFileMetadata, createOnly: Boolean, expectedCurrent: String = original.sha256): RootOperation {
-        require(target == ACTIVE_ICONS) { "Only the active icons archive may be changed" }
-        val staged = "/data/system/theme/.xiaomi_icon_converter_icons-${java.util.UUID.randomUUID()}.new"
-        val expectedSha = HyperOs3ThemePatcher.sha256(localArchive)
-        val context = q(original.selinuxContext)
-        val targetPath = q(target)
-        val publish = if (createOnly) {
-            // A hard link fails if another theme appeared during staging.
-            "ln $staged $targetPath && { unlink $staged || true; }"
+    override fun replaceVerified(localArchive: File, original: ThemeFileMetadata, expected: ThemeFileMetadata): RootOperation {
+        if (!valid(expected)) return RootOperation(false, "无法确认活动归档身份", RootOperationFailure.MV_FAIL)
+        return installArchive(localArchive, original, expected)
+    }
+
+    private fun installArchive(localArchive: File, original: ThemeFileMetadata, expected: ThemeFileMetadata?): RootOperation {
+        val prepared = original.copy(sha256 = HyperOs3ThemePatcher.sha256(localArchive), size = localArchive.length())
+        if (!validMetadata(prepared)) return RootOperation(false, "无法确认原始归档元数据", RootOperationFailure.COPY_FAIL)
+        // A private directory on the same filesystem prevents reuse of an interrupted hard link.
+        val directory = "/data/system/theme/.xic-${java.util.UUID.randomUUID()}"
+        val staged = "$directory/icons"
+        val context = q(prepared.selinuxContext)
+        val inode = "\"${'$'}inode\""
+        val publish = if (expected == null) {
+            "[ ! -e $ACTIVE_ICONS ] && [ ! -L $ACTIVE_ICONS ] && ln $staged $ACTIVE_ICONS"
         } else {
-            require(expectedCurrent.matches(Regex("[a-f0-9]{64}")))
-            "test -f $targetPath && test ! -L $targetPath && sha256sum $targetPath | grep -q '^$expectedCurrent ' && mv $staged $targetPath"
+            // Android shell provides no compare-and-swap rename. Keep this gap minimal.
+            "${matches(ACTIVE_ICONS, expected)} && mv $staged $ACTIVE_ICONS"
         }
-        val command = """
+        val result = run("""
+            umask 077
+            mkdir $directory || { echo ROOT_FAILURE:COPY_FAIL; exit 1; }
+            trap 'rm -f $staged; rmdir $directory' EXIT
             cat ${q(localArchive.absolutePath)} > $staged || { echo ROOT_FAILURE:COPY_FAIL; exit 1; }
-            test "${'$'}(sha256sum $staged | awk '{print ${'$'}1}')" = "$expectedSha" || { echo ROOT_FAILURE:STAGED_SHA_FAIL; exit 1; }
-            { $publish; } || { echo ROOT_FAILURE:MV_FAIL; exit 1; }
-            chown ${original.uid}:${original.gid} $targetPath || { echo ROOT_FAILURE:CHOWN_FAIL; exit 1; }
-            chmod ${original.mode} $targetPath || { echo ROOT_FAILURE:CHMOD_FAIL; exit 1; }
-            restorecon $targetPath
+            inode=$(stat -c '%d:%i' $staged) || { echo ROOT_FAILURE:COPY_FAIL; exit 1; }
+            chown ${prepared.uid}:${prepared.gid} $staged || { echo ROOT_FAILURE:CHOWN_FAIL; exit 1; }
+            chmod ${prepared.mode} $staged || { echo ROOT_FAILURE:CHMOD_FAIL; exit 1; }
+            restorecon $staged
             restorecon_status=${'$'}?
-            actual_context=${'$'}(ls -Zd $targetPath | awk '{print ${'$'}1}')
-            if [ "${'$'}actual_context" != $context ]; then
-              chcon $context $targetPath || { echo ROOT_FAILURE:CHCON_FAIL; exit 1; }
-              actual_context=${'$'}(ls -Zd $targetPath | awk '{print ${'$'}1}')
+            if [ "$(ls -Zd $staged | awk '{print ${'$'}1}')" != $context ]; then
+              chcon $context $staged || { echo ROOT_FAILURE:CHCON_FAIL; exit 1; }
             fi
-            test "${'$'}actual_context" = $context || { echo ROOT_FAILURE:POST_INSTALL_METADATA_MISMATCH; exit 1; }
+            ${matches(staged, prepared, inode)} || { echo ROOT_FAILURE:STAGED_SHA_FAIL; exit 1; }
             if [ "${'$'}restorecon_status" -ne 0 ]; then echo ROOT_WARNING:RESTORECON_NONZERO_BUT_CONTEXT_VALID; fi
+            $publish || { echo ROOT_FAILURE:MV_FAIL; exit 1; }
+            echo "PUBLISHED:${'$'}inode"
             sync
-        """.trimIndent()
-        val result = run(command)
-        if (!result.success) run("rm -f $staged")
-        val mayHaveChanged = result.failure in setOf(
-            RootOperationFailure.CHOWN_FAIL,
-            RootOperationFailure.CHMOD_FAIL,
-            RootOperationFailure.CHCON_FAIL,
-            RootOperationFailure.POST_INSTALL_METADATA_MISMATCH
-        )
-        return result.copy(targetMayHaveChanged = mayHaveChanged)
+            ${matches(ACTIVE_ICONS, prepared, inode)} || { echo ROOT_FAILURE:POST_INSTALL_METADATA_MISMATCH; exit 1; }
+        """.trimIndent())
+        val published = result.message.lineSequence().filter { it.startsWith("PUBLISHED:") }
+            .singleOrNull()?.removePrefix("PUBLISHED:")?.takeIf { it.matches(identityPattern) }
+        return result.copy(success = result.success && published != null,
+            targetMayHaveChanged = !result.success && published != null, publishedIdentity = published)
     }
     /** User-triggered only. This never force-stops Launcher. */
     override fun refreshIconCache(): RootOperation = run("am broadcast -a miui.intent.action.THEME_CHANGED")
@@ -177,6 +231,7 @@ class SuThemeRootExecutor : ThemeRootExecutor {
     )
 
     private fun run(command: String, fallback: RootOperationFailure? = null): RootOperation = runCatching {
+        simulate?.let { return it(command) }
         val process = ProcessBuilder("su", "-c", command).redirectErrorStream(true).start()
         val text = process.inputStream.bufferedReader().readText().trim()
         val success = process.waitFor() == 0
@@ -186,6 +241,7 @@ class SuThemeRootExecutor : ThemeRootExecutor {
     }.getOrElse { RootOperation(false, it.message ?: "root command failed", fallback) }
     private fun q(value: String) = "'" + value.replace("'", "'\\''") + "'"
     companion object {
+        private val identityPattern = Regex("[0-9]+:[0-9]+")
         const val ACTIVE_ICONS = "/data/system/theme/icons"
         const val DEFAULT_ICONS = "/system/media/theme/default/icons"
     }

@@ -17,7 +17,7 @@ data class WallpaperColorState(
 /** Reads only WallpaperColors; it never obtains a wallpaper Drawable or bitmap. */
 class WallpaperColorProvider(private val context: Context) {
     suspend fun read(): WallpaperColorState? = withContext(Dispatchers.IO) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return@withContext null
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O_MR1) return@withContext null
         runCatching {
             val colors = WallpaperManager.getInstance(context)
                 .getWallpaperColors(WallpaperManager.FLAG_SYSTEM) ?: return@runCatching null
@@ -41,6 +41,8 @@ data class MaterialPaletteResolution(
     val wallpaperColors: WallpaperColorState? = null,
     val fallbackUsed: Boolean = false
 ) {
+    val fallbackNotice: String? get() = if (fallbackUsed)
+        "未获取到桌面壁纸主色，已改用系统配色。部分动态壁纸不提供颜色，可切换到自定义配色。" else null
     val renderHash: String get() = palette.hash()
     val wallpaperStateHash: String? get() = wallpaperColors?.hash
 }
