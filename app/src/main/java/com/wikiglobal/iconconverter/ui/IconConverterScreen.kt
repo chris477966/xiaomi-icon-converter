@@ -156,8 +156,9 @@ fun IconConverterScreen(
             Box(Modifier.padding(padding).fillMaxSize()) {
                 when (state.themeMode) {
                     ThemeMode.ICON_PACK -> Column(Modifier.fillMaxSize()) {
-                        if (state.iconPack == null) {
-                            ImportCover(onSelect, state.loading)
+                        if (state.iconPack == null && state.iconPacks.isEmpty()) {
+                            ImportCover(if (state.catalogDamaged) { { tools = true } } else onSelect,
+                                state.loading, state.catalogDamaged)
                             return@Column
                         }
                         SourceCard(state, onSelect, { managePacks = true })
@@ -1240,21 +1241,21 @@ private fun OptionPill(text: String, modifier: Modifier = Modifier, onClick: () 
 }
 
 @Composable
-private fun ImportCover(select: () -> Unit, loading: Boolean) {
+private fun ImportCover(select: () -> Unit, loading: Boolean, catalogDamaged: Boolean) {
     val colors = MaterialTheme.colorScheme
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(22.dp),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
         PackArtwork(Modifier.fillMaxWidth(.82f).aspectRatio(1.4f))
         Spacer(Modifier.height(28.dp))
-        Text(if (loading) "正在读取图标包" else "导入第一个图标包",
+        Text(if (loading) "正在读取图标包" else if (catalogDamaged) "图标包目录需要重建" else "导入第一个图标包",
             style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
         Spacer(Modifier.height(8.dp))
-        Text("选择 APK 文件，预览应用匹配效果。", style = MaterialTheme.typography.bodyMedium,
+        Text(if (catalogDamaged) "原文件与手动映射会保留，请在设置中重建目录。" else "选择 APK 文件，预览应用匹配效果。", style = MaterialTheme.typography.bodyMedium,
             color = colors.onSurfaceVariant, textAlign = TextAlign.Center)
         Spacer(Modifier.height(22.dp))
         Button(onClick = select, enabled = !loading, shape = ControlShape,
             modifier = Modifier.heightIn(min = 50.dp), contentPadding = PaddingValues(horizontal = 30.dp)) {
-            Text("导入图标包")
+            Text(if (catalogDamaged) "前往设置" else "导入图标包")
         }
     }
 }

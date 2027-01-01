@@ -2,13 +2,19 @@
 
 Xiaomi Icon Converter 是一款面向 HyperOS 的图标转换与主题辅助工具，帮助用户导入 Icon Pack、检查图标映射、预览 Material You 效果，并在具备相应权限时应用到系统主题。
 
-当前发布版本为 **v1.0.2**（`versionName 1.0.2`，`versionCode 23`）。
+当前发布版本为 **v1.0.3**（`versionName 1.0.3`，`versionCode 24`）。
 
-**安装提醒**　v1.0.2 采用独立正式签名，按全新安装发布，与 v1.0/v1.0.1 不兼容覆盖安装；不提供旧配置迁移。已有安装请先用旧版恢复原主题、确认恢复成功并备份图标包及必要配置，再决定是否卸载。卸载会清除应用内数据，若恢复失败请保留旧版和备份。详见[发布检查](RELEASE.md)。
+**安装提醒**　v1.0.3 延续 v1.0.2 专用正式签名，证书及版本号允许从 v1.0.2 覆盖安装；与 v1.0/v1.0.1 不兼容覆盖安装，不提供旧配置迁移。已有安装请先用旧版恢复原主题、确认恢复成功并备份图标包及必要配置，再决定是否卸载。卸载会清除应用内数据，若恢复失败请保留旧版和备份。详见[发布检查](RELEASE.md)。
 
-[下载 v1.0.2 APK](https://github.com/chris477966/xiaomi-icon-converter/releases/tag/v1.0.2)
+[下载 v1.0.3 APK](https://github.com/chris477966/xiaomi-icon-converter/releases/tag/v1.0.3)
 
-### 1.0.2 更新与兼容性
+### 1.0.3 界面风格
+
+- 设置 → 界面风格：苹果（默认）或莫奈；选择保存在本机，支持跟随系统深浅色。Android 12 及以上支持动态配色，低版本使用内置色板。
+- 界面风格与桌面图标形状、Material You 图标取色相互独立，不增加系统主题写入。
+- 保留图标包管理、目录修复和异常提示；首次导入与待修复目录显示不同入口。
+
+### 1.0.2 更新与兼容性（仍适用）
 
 - 优化支持环境下图标打开、返回桌面时的原生动画衔接；系统图标状态变化仅限已验证的 K90/Launcher 条件。
 - 图标应用与恢复增加持久事务与归属验证；目录损坏时支持保留原 APK 及映射的重建，并阻止异常目录删除。
@@ -60,14 +66,14 @@ Xiaomi Icon Converter 是一款面向 HyperOS 的图标转换与主题辅助工�
 
 | 项目 | 值 |
 | --- | --- |
-| `versionName` | `1.0.2` |
-| `versionCode` | `23` |
+| `versionName` | `1.0.3` |
+| `versionCode` | `24` |
 | `applicationId` | `com.wikiglobal.iconconverter` |
-| 发布 tag | `v1.0.2` |
+| 发布 tag | `v1.0.3` |
 
 ## 安装与使用说明
 
-从 [GitHub Releases](https://github.com/chris477966/xiaomi-icon-converter/releases/tag/v1.0.2) 下载 APK 并安装。导入第三方 Icon Pack 时，请使用来源可信的 APK。应用或恢复系统主题需要设备具备相应 Root 权限；未授权时仍可浏览图标与检查预览。不同 HyperOS 版本和主题环境可能存在差异，请在设备上确认兼容性检查结果后再应用。
+从 [GitHub Releases](https://github.com/chris477966/xiaomi-icon-converter/releases/tag/v1.0.3) 下载 APK 并安装。导入第三方 Icon Pack 时，请使用来源可信的 APK。应用或恢复系统主题需要设备具备相应 Root 权限；未授权时仍可浏览图标与检查预览。不同 HyperOS 版本和主题环境可能存在差异，请在设备上确认兼容性检查结果后再应用。
 
 ## 构建与验证
 
