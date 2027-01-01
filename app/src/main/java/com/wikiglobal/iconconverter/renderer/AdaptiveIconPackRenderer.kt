@@ -34,7 +34,15 @@ object AdaptiveIconPackRenderer {
         val canvas = Canvas(output).apply { drawColor(Color.TRANSPARENT) }
         canvas.save(); canvas.scale(targetSize / IconShapePathFactory.CANONICAL_SIZE, targetSize / IconShapePathFactory.CANONICAL_SIZE)
         if (drawable is AdaptiveIconDrawable) {
-            canvas.clipPath(IconShapePathFactory.path(shape, resources = resources))
+            if (visual == null) {
+                canvas.clipPath(IconShapePathFactory.path(shape, resources = resources))
+            } else {
+                val safe = visual.safeBounds
+                val outer = IconVisualNormalizer.outerScale(visual)
+                canvas.clipPath(IconShapePathFactory.path(shape, bounds = RectF(safe.left, safe.top, safe.right, safe.bottom), resources = resources))
+                canvas.translate(125f - 125f * outer, 125f - 125f * outer)
+                canvas.scale(outer, outer)
+            }
             drawAdaptive(canvas, drawable)
         } else if (visual == null) {
             canvas.clipPath(IconShapePathFactory.path(shape, resources = resources))

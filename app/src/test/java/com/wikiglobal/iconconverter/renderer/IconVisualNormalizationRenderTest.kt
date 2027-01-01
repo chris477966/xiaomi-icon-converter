@@ -80,7 +80,7 @@ class IconVisualNormalizationRenderTest {
         assertEquals(full.centerX, preview.centerX, 3.0f)
     }
 
-    @Test fun adaptiveIconsIgnoreTheLegacyProfile() {
+    @Test fun adaptiveOuterFrameScalesUniformlyWithProfile() {
         val adaptive = AdaptiveIconDrawable(
             BitmapDrawable(Resources.getSystem(), Bitmap.createBitmap(342, 342, Bitmap.Config.ARGB_8888).also {
                 Canvas(it).drawColor(Color.RED)
@@ -89,8 +89,33 @@ class IconVisualNormalizationRenderTest {
                 Canvas(it).drawRect(150f, 150f, 192f, 192f, Paint().apply { color = Color.BLUE })
             }),
         )
-        val plain = AdaptiveIconPackRenderer.renderBitmap(adaptive, IconShape.CIRCLE, 250)
-        val withProfile = AdaptiveIconPackRenderer.renderBitmap(adaptive, IconShape.CIRCLE, 250, null, IconVisualProfile.DEFAULT, 1.3f)
-        assertTrue(plain.sameAs(withProfile))
+        val plain = IconAlphaAnalyzer.contentBox(AdaptiveIconPackRenderer.renderBitmap(adaptive, IconShape.CIRCLE, 250))!!
+        val scaled = IconAlphaAnalyzer.contentBox(
+            AdaptiveIconPackRenderer.renderBitmap(adaptive, IconShape.CIRCLE, 250, null, IconVisualProfile.ACTIVE, 1.3f)
+        )!!
+        val outer = IconVisualNormalizer.outerScale(IconVisualProfile.ACTIVE)
+        assertEquals(IconVisualProfile.ACTIVE.targetContentRatio * 250f, scaled.maxExtent, 2.0f)
+        assertEquals(plain.width * outer, scaled.width, 2.0f)
+        assertEquals(125f, scaled.centerX, 1.0f)
+        // Layer semantics are preserved: the whole composition is scaled by the same outer factor.
+        assertEquals(plain.width / plain.height, scaled.width / scaled.height, 0.02f)
+    }
+
+    @Test fun materialOuterFrameScalesWithProfile() {
+        val mask = Bitmap.createBitmap(256, 256, Bitmap.Config.ARGB_8888).also {
+            Canvas(it).drawRect(64f, 64f, 192f, 192f, Paint().apply { color = Color.WHITE })
+        }
+        val result = com.wikiglobal.iconconverter.hyperos.MonetGlyphResult(
+            mask, com.wikiglobal.iconconverter.hyperos.MonetGlyphSource.NATIVE_MONOCHROME, null
+        )
+        val palette = com.wikiglobal.iconconverter.hyperos.AospMonetPaletteFactory.tonalSpot(0xFF6750A4.toInt())
+        val plainPng = com.wikiglobal.iconconverter.hyperos.MaterialStyledGlyphRenderer.render(result, palette, false, IconShape.HYPEROS, 250)
+        val scaledPng = com.wikiglobal.iconconverter.hyperos.MaterialStyledGlyphRenderer.render(result, palette, false, IconShape.HYPEROS, 250, IconVisualProfile.ACTIVE)
+        assertNotNull(plainPng); assertNotNull(scaledPng)
+        val plain = IconAlphaAnalyzer.contentBox(android.graphics.BitmapFactory.decodeByteArray(plainPng, 0, plainPng!!.size))!!
+        val scaled = IconAlphaAnalyzer.contentBox(android.graphics.BitmapFactory.decodeByteArray(scaledPng, 0, scaledPng!!.size))!!
+        assertEquals(0.904f * 250f, plain.maxExtent, 3.0f)
+        assertEquals(IconVisualProfile.ACTIVE.targetContentRatio * 250f, scaled.maxExtent, 3.0f)
+        assertEquals(125f, scaled.centerX, 2.0f)
     }
 }

@@ -293,7 +293,7 @@ class IconConverterViewModel(application: Application) : AndroidViewModel(applic
                 diagnostics[resolved.key] = resolved.diagnostic
                 materialGlyphCache[resolved.key] = resolved.glyph
                 glyphDiskCache.save(resolved.key, resolved.glyph)
-                MaterialStyledGlyphRenderer.render(resolved.glyph, palette, dark, style.shape, targetSize)?.let { pngs[resolved.key] = it }
+                MaterialStyledGlyphRenderer.render(resolved.glyph, palette, dark, style.shape, targetSize, iconVisualProfile)?.let { pngs[resolved.key] = it }
             }
             MonetUiState(
                 System.nanoTime(), palette, dark, sources, pngs, availability, overrides,
@@ -326,7 +326,7 @@ class IconConverterViewModel(application: Application) : AndroidViewModel(applic
             val generated = monet.generated.toMutableMap().apply {
                 materialGlyphCache[componentKey] = resolved.glyph
                 glyphDiskCache.save(componentKey, resolved.glyph)
-                MaterialStyledGlyphRenderer.render(resolved.glyph, monet.palette!!, monet.dark, monet.style.shape, monet.previewTargetSize)?.let { put(componentKey, it) } ?: remove(componentKey)
+                MaterialStyledGlyphRenderer.render(resolved.glyph, monet.palette!!, monet.dark, monet.style.shape, monet.previewTargetSize, iconVisualProfile)?.let { put(componentKey, it) } ?: remove(componentKey)
             }
             monet.copy(generationId = System.nanoTime(), sources = sources, generated = generated, previewBitmaps = emptyMap(), availability = availability, overrides = overrides, diagnostics = diagnostics, lawniconsProvider = providerState, timestamp = System.currentTimeMillis())
         } }.onSuccess { updated ->
@@ -384,7 +384,7 @@ class IconConverterViewModel(application: Application) : AndroidViewModel(applic
         }
         val resolution = withContext(Dispatchers.Default) { paletteResolver.resolve(style) } ?: return@launch
         val palette = resolution.palette
-        val rendered = withContext(Dispatchers.Default) { materialGlyphCache.mapNotNull { (key, glyph) -> MaterialStyledGlyphRenderer.render(glyph, palette, current.dark, style.shape, current.previewTargetSize)?.let { key to it } }.toMap() }
+        val rendered = withContext(Dispatchers.Default) { materialGlyphCache.mapNotNull { (key, glyph) -> MaterialStyledGlyphRenderer.render(glyph, palette, current.dark, style.shape, current.previewTargetSize, iconVisualProfile)?.let { key to it } }.toMap() }
 
         _uiState.value = _uiState.value.copy(monet = current.copy(generationId = System.nanoTime(), palette = palette, generated = rendered, previewBitmaps = emptyMap(), paletteResolution = resolution, style = style, timestamp = System.currentTimeMillis()), message = "已按新颜色/形状重新渲染预览")
     }
@@ -570,7 +570,7 @@ class IconConverterViewModel(application: Application) : AndroidViewModel(applic
             }
             val rendered = withContext(Dispatchers.Default) {
                 materialGlyphCache.mapNotNull { (key, glyph) ->
-                    MaterialStyledGlyphRenderer.render(glyph, newPalette, current.dark, current.style.shape, current.previewTargetSize)
+                    MaterialStyledGlyphRenderer.render(glyph, newPalette, current.dark, current.style.shape, current.previewTargetSize, iconVisualProfile)
                         ?.let { key to it }
                 }.toMap()
             }
@@ -592,7 +592,7 @@ class IconConverterViewModel(application: Application) : AndroidViewModel(applic
     private fun rerenderCachedMaterial(current: MonetUiState, targetSize: Int): MonetUiState {
         if (!current.available || current.previewTargetSize == targetSize || materialGlyphCache.isEmpty()) return current
         val rendered = materialGlyphCache.mapNotNull { (key, glyph) ->
-            MaterialStyledGlyphRenderer.render(glyph, current.palette!!, current.dark, current.style.shape, targetSize)?.let { key to it }
+            MaterialStyledGlyphRenderer.render(glyph, current.palette!!, current.dark, current.style.shape, targetSize, iconVisualProfile)?.let { key to it }
         }.toMap()
 
         return current.copy(generationId = System.nanoTime(), generated = rendered, previewBitmaps = emptyMap(), previewTargetSize = targetSize, timestamp = System.currentTimeMillis())
@@ -726,7 +726,7 @@ class IconConverterViewModel(application: Application) : AndroidViewModel(applic
      * SIZE-02 experimental profile selected by A+C review: 0.98 candidate target, pack-level median
      * over unique icons; not a locked release default until the device matrix passes.
      */
-    private val iconVisualProfile = IconVisualProfile.CANDIDATE_0_98
+    private val iconVisualProfile = IconVisualProfile.ACTIVE
 
     /**
      * Deterministic pack-level visual scale: median ideal scale over the unique matched icons of the

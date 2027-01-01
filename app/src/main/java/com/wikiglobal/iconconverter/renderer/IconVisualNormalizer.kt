@@ -51,12 +51,25 @@ data class IconVisualProfile(
         val DEFAULT = IconVisualProfile()
         /** Upper-bound candidate profile (0.98 target) used for A/B comparison before locking defaults. */
         val CANDIDATE_0_98 = IconVisualProfile(targetContentRatio = 0.98f)
+
+        /** Profile currently used by preview and apply (A+C decision: 0.98 candidate, not yet released). */
+        val ACTIVE = CANDIDATE_0_98
         val DISABLED = IconVisualProfile(targetContentRatio = 1f, minScale = 1f, maxScale = 1f)
     }
 }
 
 object IconVisualNormalizer {
     const val CANVAS = IconVisualProfile.CANVAS
+    /** Width of the historical canonical bounds 12..238. */
+    const val CANONICAL_EXTENT = 226f
+
+    /**
+     * Uniform outer-frame scale for adaptive and Material You output: the whole composition (shape and
+     * layers/glyph together) is scaled about the center so relative 108/72/66 geometry is unchanged
+     * while the visible outer frame reaches the target content ratio.
+     */
+    fun outerScale(profile: IconVisualProfile = IconVisualProfile.DEFAULT): Float =
+        (profile.targetContentRatio * CANVAS / CANONICAL_EXTENT).coerceIn(1f, profile.maxScale)
 
     /**
      * Pack-level scale: median of the per-icon ideal scales (target extent / own visible extent),
