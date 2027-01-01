@@ -123,7 +123,7 @@ internal fun IconWorkbench(
 
     val sourceBlock: @Composable () -> Unit = {
         if (packMode) {
-            PackSource(state, state.matchedCount, importPack, openCatalogSettings)
+            PackSource(state, state.matchedCount, manage, importPack, openCatalogSettings)
         } else {
             MaterialSource(monet, state.matches.size)
         }
@@ -170,8 +170,7 @@ internal fun IconWorkbench(
                 selected = unmatchedOnly,
                 enabled = state.matches.isNotEmpty() && (unmatchedCount > 0 || unmatchedOnly),
             ) { unmatchedOnly = !unmatchedOnly }
-            if (packMode) WorkbenchChip("管理图标包", enabled = !state.loading, onClick = manage)
-            else WorkbenchChip("配色设置", enabled = !state.loading, onClick = { colorSheet = true })
+            if (!packMode) WorkbenchChip("配色设置", enabled = !state.loading, onClick = { colorSheet = true })
             WorkbenchChip(
                 label = "形状：${shapeLabel(if (packMode) state.iconPackStyle.shape else style.shape)}",
                 enabled = !state.loading,
@@ -353,6 +352,7 @@ internal fun IconWorkbench(
 private fun PackSource(
     state: ConverterUiState,
     matchedCount: Int,
+    manage: () -> Unit,
     importPack: () -> Unit,
     openCatalogSettings: () -> Unit,
 ) {
@@ -375,6 +375,9 @@ private fun PackSource(
                     if (pack != null && !pack.diagnostics.resourceIndexFailed) {
                         SecondaryText("已匹配 $matchedCount / ${state.launcherActivityCount} 个桌面组件")
                     }
+                }
+                TextButton(onClick = manage, enabled = !state.loading, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text("管理图标包")
                 }
             }
         }

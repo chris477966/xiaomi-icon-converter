@@ -167,20 +167,13 @@ fun HyperIconTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     content: @Composable () -> Unit,
 ) {
-    val context = LocalContext.current
-    val store = remember(context) { AppearanceStore(context) }
-    var style by remember(store) { mutableStateOf(store.read()) }
-    val choose: (Appearance) -> Unit = remember(store) { { next ->
-        if (style != next) {
-            store.save(next)
-            style = next
-        }
-    } }
-    CompositionLocalProvider(LocalAppearance provides style, LocalChooseAppearance provides choose) {
+    // The in-app appearance switch was removed: the interface is always the Apple style.
+    val style = Appearance.APPLE
+    CompositionLocalProvider(LocalAppearance provides style, LocalChooseAppearance provides {}) {
         MaterialTheme(
             colorScheme = interfacePalette(style, darkTheme),
-            typography = if (monetUI) Typography() else AppleTypography,
-            shapes = if (monetUI) Shapes(medium = RoundedCornerShape(26.dp), large = RoundedCornerShape(32.dp)) else AppleShapes,
+            typography = AppleTypography,
+            shapes = AppleShapes,
             content = content,
         )
     }

@@ -60,34 +60,6 @@ internal fun SystemToolsScreen(
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             }
         }
-        item(key = "appearance") {
-            SettingsGroup("界面外观") { AppearanceControls() }
-        }
-        item(key = "automatic") {
-            SettingsGroup("自动适配") {
-                ListItem(
-                    headlineContent = { Text("新应用分析 · 试运行") },
-                    supportingContent = { Text("仅分析安装和更新事件，不修改系统主题。") },
-                    trailingContent = { Switch(state.autoAdaptEnabled, setAutoAdapt, modifier = Modifier.semantics {
-                        contentDescription = "自动适配试运行"
-                    }) },
-                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                )
-                if (state.autoAdaptEnabled) {
-                    SettingsDivider()
-                    Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        SecondaryText(if (state.pendingCount > 0) "已检测到 ${state.pendingCount} 个待分析事件" else "暂无待分析事件")
-                        SecondaryText("系统可能限制事件送达，回到前台时会补查。")
-                    }
-                }
-                SettingsDivider()
-                with(state.autoAdaptSummary) {
-                    val report = if (timestamp > 0) "已分析 $packageCount 个应用 · 匹配 $matchedCount 个组件 · 阻止 $blockedCount 个应用；未应用到桌面。"
-                        else "尚无分析报告"
-                    SettingsAction("导出自动适配报告", report, timestamp > 0, exportAutoAdapt)
-                }
-            }
-        }
         item(key = "maintenance") {
             SettingsGroup("主题维护") {
                 SettingsAction(
