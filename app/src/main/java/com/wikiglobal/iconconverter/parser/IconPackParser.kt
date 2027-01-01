@@ -43,7 +43,38 @@ class IconPackParser(private val context: Context) {
             if (errors.size < MAX_DIAGNOSTIC_ERRORS && message !in errors) errors += message
         }
 
-        fun resolveResource(name: String, preferredType: String? = null, recordResolutionError: Boolean = false): ResourceCandidate? {
+        // Opened lazily only while the full index is rebuilt; closed before parseApk returns.
+        var validationZip: ZipFile? = null
+        fun readableInApk(path: String): Boolean {
+            val zip = validationZip ?: return true
+            return try {
+                val entry = zip.getEntry(path) ?: return false
+                val lower = path.lowercase()
+                if (lower.endsWith(".xml")) return true
+                if (!IMAGE_EXTENSIONS.any { lower.endsWith(it) }) return true
+                zip.getInputStream(entry).use { stream ->
+                    val header = ByteArray(12)
+                    val read = stream.read(header)
+                    isImageHeader(header, read)
+                }
+            } catch (_: Exception) {
+                false
+            }
+        }
+        fun xmlOpens(id: Int): Boolean = try {
+            val parser = resources.getXml(id)
+            try { parser.next() } finally { parser.close() }
+            true
+        } catch (_: Exception) {
+            false
+        }
+
+        fun resolveResource(
+            name: String,
+            preferredType: String? = null,
+            recordResolutionError: Boolean = false,
+            validate: Boolean = true,
+        ): ResourceCandidate? {
             val normalized = normalizeResourceName(name) ?: return null
             val types = sequenceOf(preferredType, "drawable", "mipmap").filterNotNull().distinct()
             for (type in types) {
@@ -56,10 +87,19 @@ class IconPackParser(private val context: Context) {
                 if (id == 0) continue
                 // Verify the entry through the resource table without decoding the icon. Loading every
                 // candidate drawable here made large packs (thousands of icons) take minutes and churn GC.
+                // Validation still checks that the backing file exists and has a valid image header, so a
+                // broken drawable falls through to a usable mipmap instead of being indexed.
                 val readable = try {
                     val value = android.util.TypedValue()
                     resources.getValue(id, value, true)
-                    value.type != android.util.TypedValue.TYPE_NULL
+                    if (value.type == android.util.TypedValue.TYPE_NULL) false
+                    else if (!validate) true
+                    else if (value.type == android.util.TypedValue.TYPE_STRING) {
+                        val path = value.string?.toString()
+                        if (path == null) true
+                        else if (path.lowercase().endsWith(".xml")) readableInApk(path) && xmlOpens(id)
+                        else readableInApk(path)
+                    } else true
                 } catch (error: RuntimeException) {
                     if (recordResolutionError) recordError("getValue $type/${normalized.name}: ${error.message ?: error.javaClass.simpleName}")
                     false
@@ -105,8 +145,8 @@ class IconPackParser(private val context: Context) {
         val entries: List<IconEntry>
         val diagnostics: IconPackParseDiagnostics
         // The content-addressed sidecar cache keeps startup fast even when the catalog needs repair.
-        val trustedEntries = (cachedEntries?.takeIf { it.isNotEmpty() } ?: readIndexCache(contentHash))
-            ?.takeIf { list -> list.all { it.iconPackId == archive.packageName } }
+        val trustedEntries = (cachedEntries?.takeIf { it.isNotEmpty() } ?: readIndexCache(contentHash, archive.packageName))
+            ?.takeIf { IconPackIndexCache.validEntries(it, archive.packageName) }
         if (trustedEntries != null) {
             entries = trustedEntries
             diagnostics = IconPackParseDiagnostics(
@@ -123,6 +163,7 @@ class IconPackParser(private val context: Context) {
                 errors = errors.toList()
             )
         } else {
+            validationZip = runCatching { ZipFile(localApk) }.getOrNull()
             val drawableXml = discoverXmlResources(localApk, "drawable.xml", errors)
             val iconPackXml = discoverXmlResources(localApk, "iconpack.xml", errors)
             val zipDiscovery = discoverZipResources(localApk, errors)
@@ -152,8 +193,14 @@ class IconPackParser(private val context: Context) {
                     mappedPackageNames = mappedPackages[resolved.name].orEmpty(),
                     searchableKeywords = setOf(resolved.name) + mappedPackages[resolved.name].orEmpty()
                 )
-            }.distinctBy { it.resourceType to it.resourceName }.sortedBy { it.resourceName }
-            if (entries.isNotEmpty()) runCatching { writeIndexCache(contentHash, entries) }
+            }.distinctBy { it.resourceType to it.resourceName }
+                .distinctBy { it.resourceIdentifier }
+                .sortedBy { it.resourceName }
+            runCatching { validationZip?.close() }
+            validationZip = null
+            if (IconPackIndexCache.validEntries(entries, archive.packageName)) {
+                runCatching { writeIndexCache(contentHash, archive.packageName, entries) }
+            }
 
             diagnostics = IconPackParseDiagnostics(
                 appFilterPresent = appFilterSource != null,
@@ -181,7 +228,7 @@ class IconPackParser(private val context: Context) {
         val versionName = archive.versionName?.toString()?.takeIf { it.isNotBlank() }
         val versionCode = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) archive.longVersionCode else archive.versionCode.toLong()
         val loader: (String) -> Drawable? = { name ->
-            resolveResource(name)?.let { resolved ->
+            resolveResource(name, validate = false)?.let { resolved ->
                 @Suppress("DEPRECATION")
                 runCatching { resources.getDrawable(resolved.id, null) }.getOrNull()
             }
@@ -205,41 +252,22 @@ class IconPackParser(private val context: Context) {
         )
     }
 
-    private fun indexCacheFile(contentHash: String) = File(File(context.filesDir, "icon-pack-index").apply { mkdirs() }, "$contentHash.json")
+    private fun indexCacheFile(contentHash: String) =
+        File(File(context.filesDir, "icon-pack-index").apply { mkdirs() }, "$contentHash.json")
 
-    private fun readIndexCache(contentHash: String): List<IconEntry>? = runCatching {
+    private fun readIndexCache(contentHash: String, packageName: String): List<IconEntry>? = runCatching {
         val file = indexCacheFile(contentHash)
         if (!file.isFile) return@runCatching null
-        val array = JSONArray(file.readText())
-        if (array.length() == 0) return@runCatching null
-        (0 until array.length()).map { index ->
-            val item = array.getJSONObject(index)
-            IconEntry(
-                iconPackId = item.getString("iconPackId"),
-                resourceName = item.getString("resourceName"),
-                resourceIdentifier = item.getInt("resourceIdentifier"),
-                resourceType = item.getString("resourceType"),
-                mappedPackageNames = item.optJSONArray("mappedPackageNames").toStringSet(),
-                searchableKeywords = item.optJSONArray("searchableKeywords").toStringSet()
-            )
-        }
+        IconPackIndexCache.decode(file.readText(), contentHash, packageName)
     }.getOrNull()
 
-    private fun writeIndexCache(contentHash: String, entries: List<IconEntry>) {
-        val array = JSONArray(entries.map { entry -> JSONObject().apply {
-            put("iconPackId", entry.iconPackId); put("resourceName", entry.resourceName)
-            put("resourceIdentifier", entry.resourceIdentifier); put("resourceType", entry.resourceType)
-            put("mappedPackageNames", JSONArray(entry.mappedPackageNames.toList()))
-            put("searchableKeywords", JSONArray(entry.searchableKeywords.toList()))
-        } })
+    private fun writeIndexCache(contentHash: String, packageName: String, entries: List<IconEntry>) {
+        val encoded = IconPackIndexCache.encode(contentHash, packageName, entries)
         val target = indexCacheFile(contentHash)
         val temp = File(target.parentFile, "${target.name}.tmp")
-        temp.writeText(array.toString())
+        temp.writeText(encoded)
         if (!temp.renameTo(target)) { target.delete(); temp.renameTo(target) }
     }
-
-    private fun JSONArray?.toStringSet(): Set<String> =
-        if (this == null) emptySet() else (0 until length()).map { getString(it) }.toSet()
 
     private fun sha256(file: File): String {
         val digest = MessageDigest.getInstance("SHA-256")
@@ -354,6 +382,19 @@ class IconPackParser(private val context: Context) {
         const val MAX_DIAGNOSTIC_ERRORS = 20
         val RESOURCE_TAGS = setOf("item", "icon", "drawable", "resource", "iconitem", "entry")
         val RESOURCE_ATTRIBUTES = setOf("name", "drawable", "icon", "resource", "resourcename", "image", "src", "file")
+        val IMAGE_EXTENSIONS = listOf(".png", ".webp", ".jpg", ".jpeg", ".gif", ".bmp")
+
+        fun isImageHeader(header: ByteArray, read: Int): Boolean {
+            fun at(index: Int) = if (index < read) header[index].toInt() and 0xFF else -1
+            val png = read >= 8 && at(0) == 0x89 && at(1) == 0x50 && at(2) == 0x4E && at(3) == 0x47 &&
+                at(4) == 0x0D && at(5) == 0x0A && at(6) == 0x1A && at(7) == 0x0A
+            val webp = read >= 12 && at(0) == 0x52 && at(1) == 0x49 && at(2) == 0x46 && at(3) == 0x46 &&
+                at(8) == 0x57 && at(9) == 0x45 && at(10) == 0x42 && at(11) == 0x50
+            val jpeg = read >= 3 && at(0) == 0xFF && at(1) == 0xD8 && at(2) == 0xFF
+            val gif = read >= 6 && at(0) == 0x47 && at(1) == 0x49 && at(2) == 0x46 && at(3) == 0x38
+            val bmp = read >= 2 && at(0) == 0x42 && at(1) == 0x4D
+            return png || webp || jpeg || gif || bmp
+        }
     }
 }
 
